@@ -7,7 +7,6 @@ BankSyncDashboard=Dashboard
 BankSyncOverview=Overview
 BankSyncImports=Imports
 BankSyncTransactions=Transactions
-BankSyncNewTransactions=New staged transactions
 BankSyncImport=Import
 BankSyncImportStatement=Import statement
 BankSyncViewTransactions=View transactions

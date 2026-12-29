@@ -7,7 +7,6 @@ BankSyncDashboard=Áttekintés
 BankSyncOverview=Áttekintés
 BankSyncImports=Importok
 BankSyncTransactions=Tranzakciók
-BankSyncNewTransactions=Új staging tranzakciók
 BankSyncImport=Importálás
 BankSyncImportStatement=Kivonat importálása
 BankSyncViewTransactions=Tranzakciók megtekintése
