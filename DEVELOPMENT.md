@@ -11,7 +11,7 @@ consumer prefix:  htdocs/custom/banksync
 subtree mode:     squashed
 ```
 
-Current production/integration version: **0.5.1**.
+Current production/integration version: **0.6.0**.
 
 ## Architectural model
 
@@ -50,6 +50,8 @@ Implemented:
 - posting preview;
 - explicit native customer/supplier invoice posting;
 - explicit bank-fee posting through `PaymentVarious`;
+- explicit internal-transfer posting between two native bank accounts, linking an already booked transfer instead of duplicating it;
+- ignoring a staged transaction with a reason, and restoring it;
 - posting audit/idempotency boundary;
 - dedicated posting permission.
 
@@ -77,7 +79,7 @@ Important current restrictions intentionally block unsafe posting:
 3. Implement signed credit-note settlement components.
 4. Implement salary posting through `PaymentSalary`.
 5. Implement social-contribution/tax posting through native workflows.
-6. Add controlled internal-transfer and unmatched-generic-bank workflows.
+6. Add an unmatched-generic-bank workflow.
 7. Add explicit reversal/unposting assistance while preserving audit history.
 8. Add Wise API provider.
 9. Add CAMT.053 / MT940 providers.

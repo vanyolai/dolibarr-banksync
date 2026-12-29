@@ -61,6 +61,15 @@ class BankSyncPostingManager
             throw new RuntimeException('BankSyncPostingAlreadyInProgress');
         }
 
+        // The lock serializes posting against ignoring the same transaction.
+        $sql = 'SELECT status FROM '.$this->db->prefix().'banksync_transaction';
+        $sql .= ' WHERE entity = '.$this->entity.' AND rowid = '.((int) $transactionId).' FOR UPDATE';
+        $resql = $this->db->query($sql);
+        if (!$resql) throw new RuntimeException($this->db->lasterror());
+        $transaction = $this->db->fetch_object($resql);
+        $this->db->free($resql);
+        if ($transaction && (string) $transaction->status === 'ignored') throw new RuntimeException('BankSyncPostingTransactionIgnored');
+
         $sql = 'INSERT INTO '.$this->db->prefix().'banksync_posting (';
         $sql .= 'entity, fk_transaction, posting_kind, status, date_creation, fk_user_create';
         $sql .= ') VALUES (';
