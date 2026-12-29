@@ -36,7 +36,7 @@ try {
 }
 
 $entity = (int) $conf->entity;
-$stats = array('imports' => 0, 'transactions' => 0, 'new_transactions' => 0, 'source_accounts' => 0, 'unmapped_accounts' => 0);
+$stats = array('imports' => 0, 'transactions' => 0, 'source_accounts' => 0, 'unmapped_accounts' => 0);
 
 $sql = 'SELECT COUNT(*) AS nb FROM '.$db->prefix().'banksync_import WHERE entity = '.$entity;
 $resql = $db->query($sql);
@@ -44,12 +44,14 @@ if ($resql && ($obj = $db->fetch_object($resql))) {
     $stats['imports'] = (int) $obj->nb;
 }
 
-$sql = 'SELECT COUNT(*) AS nb, SUM(CASE WHEN status = \'new\' THEN 1 ELSE 0 END) AS nbnew';
-$sql .= ' FROM '.$db->prefix().'banksync_transaction WHERE entity = '.$entity;
+$statusCounts = array('new' => 0, 'partially_matched' => 0, 'matched' => 0, 'posted' => 0, 'ignored' => 0, 'error' => 0);
+$sql = 'SELECT status, COUNT(*) AS nb FROM '.$db->prefix().'banksync_transaction WHERE entity = '.$entity.' GROUP BY status';
 $resql = $db->query($sql);
-if ($resql && ($obj = $db->fetch_object($resql))) {
-    $stats['transactions'] = (int) $obj->nb;
-    $stats['new_transactions'] = (int) $obj->nbnew;
+while ($resql && ($obj = $db->fetch_object($resql))) {
+    $stats['transactions'] += (int) $obj->nb;
+    if (isset($statusCounts[(string) $obj->status])) {
+        $statusCounts[(string) $obj->status] = (int) $obj->nb;
+    }
 }
 
 $sql = 'SELECT COUNT(*) AS nb, SUM(CASE WHEN fk_bank_account IS NULL THEN 1 ELSE 0 END) AS nbunmapped';
@@ -61,27 +63,46 @@ if ($resql && ($obj = $db->fetch_object($resql))) {
 }
 
 llxHeader('', $langs->trans('BankSync'));
-print load_fiche_titre($langs->trans('BankSync'), '', 'bank');
+$transactionsUrl = dol_buildpath('/banksync/transactions.php', 1).'?mainmenu=bank&leftmenu=banksync_transactions';
+$accountsUrl = dol_buildpath('/banksync/accounts.php', 1).'?mainmenu=bank&leftmenu=banksync_accounts';
+$importUrl = dol_buildpath('/banksync/import.php', 1).'?mainmenu=bank&leftmenu=banksync_import';
+
+$importButton = $user->hasRight('banksync', 'import') ? dolGetButtonTitle($langs->trans('BankSyncImportStatement'), '', 'fa fa-plus-circle', $importUrl) : '';
+print load_fiche_titre($langs->trans('BankSync'), $importButton, 'bank');
+
+/**
+ * One line of the overview. Only a non-zero count links to its list.
+ */
+function banksyncOverviewRow($label, $count, $url = '', $badgeClass = '')
+{
+    $value = $badgeClass !== '' && $count > 0 ? '<span class="badge '.$badgeClass.'">'.((int) $count).'</span>' : (string) ((int) $count);
+    if ($url !== '' && $count > 0) {
+        $label = '<a href="'.dol_escape_htmltag($url).'">'.$label.'</a>';
+        $value = '<a href="'.dol_escape_htmltag($url).'">'.$value.'</a>';
+    }
+    print '<tr class="oddeven"><td>'.$label.'</td><td class="right">'.$value.'</td></tr>';
+}
 
 print '<div class="fichecenter">';
 print '<div class="fichehalfleft">';
-print '<table class="noborder centpercent">';
-print '<tr class="liste_titre"><th colspan="2">'.$langs->trans('BankSyncOverview').'</th></tr>';
-print '<tr class="oddeven"><td>'.$langs->trans('BankSyncImports').'</td><td class="right">'.((int) $stats['imports']).'</td></tr>';
-print '<tr class="oddeven"><td>'.$langs->trans('BankSyncTransactions').'</td><td class="right">'.((int) $stats['transactions']).'</td></tr>';
-print '<tr class="oddeven"><td>'.$langs->trans('BankSyncNewTransactions').'</td><td class="right">'.((int) $stats['new_transactions']).'</td></tr>';
-print '<tr class="oddeven"><td>'.$langs->trans('BankSyncSourceAccounts').'</td><td class="right">'.((int) $stats['source_accounts']).'</td></tr>';
-print '<tr class="oddeven"><td>'.$langs->trans('BankSyncUnmappedAccounts').'</td><td class="right">'.((int) $stats['unmapped_accounts']).'</td></tr>';
-print '</table>';
+print '<div class="div-table-responsive-no-min"><table class="noborder centpercent">';
+print '<tr class="liste_titre"><th>'.$langs->trans('BankSyncTransactions').'</th><th class="right"><a href="'.dol_escape_htmltag($transactionsUrl).'">'.((int) $stats['transactions']).'</a></th></tr>';
+$statusBadges = array('new' => 'badge-status1', 'partially_matched' => 'badge-status1', 'matched' => 'badge-status4', 'posted' => 'badge-status6', 'ignored' => 'badge-status0', 'error' => 'badge-status8');
+foreach ($statusCounts as $status => $count) {
+    if ($status === 'error' && $count === 0) {
+        continue;
+    }
+    banksyncOverviewRow($langs->trans('BankSyncTransactionStatus_'.$status), $count, $transactionsUrl.'&filter_status='.$status, $statusBadges[$status]);
+}
+print '</table></div>';
 print '</div>';
 print '<div class="fichehalfright">';
-print '<div class="center">';
-if ($user->hasRight('banksync', 'import')) {
-    print '<a class="butAction" href="'.dol_buildpath('/banksync/import.php', 1).'?mainmenu=bank&leftmenu=banksync_import">'.$langs->trans('BankSyncImportStatement').'</a>';
-}
-print '<a class="butAction" href="'.dol_buildpath('/banksync/accounts.php', 1).'?mainmenu=bank&leftmenu=banksync_accounts">'.$langs->trans('BankSyncAccounts').'</a>';
-print '<a class="butAction" href="'.dol_buildpath('/banksync/transactions.php', 1).'?mainmenu=bank&leftmenu=banksync_transactions">'.$langs->trans('BankSyncViewTransactions').'</a>';
-print '</div>';
+print '<div class="div-table-responsive-no-min"><table class="noborder centpercent">';
+print '<tr class="liste_titre"><th colspan="2">'.$langs->trans('BankSyncOverview').'</th></tr>';
+banksyncOverviewRow($langs->trans('BankSyncImports'), $stats['imports']);
+banksyncOverviewRow($langs->trans('BankSyncSourceAccounts'), $stats['source_accounts'], $accountsUrl);
+banksyncOverviewRow($langs->trans('BankSyncUnmappedAccounts'), $stats['unmapped_accounts'], $accountsUrl, 'badge-status8');
+print '</table></div>';
 print '</div>';
 print '</div>';
 
