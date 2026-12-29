@@ -14,6 +14,7 @@ require_once __DIR__.'/class/banksyncschema.class.php';
 require_once __DIR__.'/class/banksyncmatchmanager.class.php';
 require_once __DIR__.'/class/banksynccandidatematcher.class.php';
 require_once __DIR__.'/class/banksyncmanualsearch.class.php';
+require_once __DIR__.'/class/banksynctransactionignorer.class.php';
 
 $langs->load('banksync@banksync');
 
@@ -83,14 +84,27 @@ if (!$transaction) accessforbidden('BankSync transaction not found.');
 $manualType = GETPOST('manual_type', 'alpha');
 $manualQuery = GETPOST('manual_q', 'alphanohtml');
 $manualRequested = GETPOSTINT('manual_search') > 0;
+$isIgnored = (string) $transaction->status === BankSyncTransactionIgnorer::STATUS_IGNORED;
+if ($manualType === '' && (string) $transaction->bank_event_type === 'internal_transfer') $manualType = BankSyncMatchManager::TARGET_INTERNAL_TRANSFER;
 if ($manualType === '') {
     $isCredit = ((string) $transaction->direction === 'credit' || (float) $transaction->amount > 0);
     $manualType = $isCredit ? BankSyncMatchManager::TARGET_CUSTOMER_INVOICE : BankSyncMatchManager::TARGET_SUPPLIER_INVOICE;
 }
 
-if (in_array($action, array('confirm', 'reject', 'refresh', 'manual_confirm'), true) && !$user->hasRight('banksync', 'import')) accessforbidden();
+if (in_array($action, array('confirm', 'reject', 'refresh', 'manual_confirm', 'ignore', 'restore'), true) && !$user->hasRight('banksync', 'import')) accessforbidden();
 
 try {
+    if ($action === 'ignore') {
+        (new BankSyncTransactionIgnorer($db, $entity))->ignore($transactionId, GETPOST('ignore_note', 'alphanohtml'), $user->id);
+        setEventMessages($langs->trans('BankSyncIgnoreDone'), null, 'mesgs');
+        header('Location: '.banksyncReconcileUrl($transactionId, $returnState)); exit;
+    }
+    if ($action === 'restore') {
+        (new BankSyncTransactionIgnorer($db, $entity))->restore($transactionId);
+        setEventMessages($langs->trans('BankSyncRestoreDone'), null, 'mesgs');
+        header('Location: '.banksyncReconcileUrl($transactionId, $returnState)); exit;
+    }
+    if ($isIgnored && in_array($action, array('confirm', 'reject', 'refresh', 'manual_confirm'), true)) throw new RuntimeException('BankSyncPostingTransactionIgnored');
     if ($action === 'confirm') {
         $matchManager->setStatus(GETPOSTINT('match_id'), 'confirmed', $user->id, $transactionId, GETPOST('allocated_amount', 'alphanohtml'));
         setEventMessages($langs->trans('BankSyncMatchConfirmed'), null, 'mesgs');
@@ -115,7 +129,7 @@ try {
         header('Location: '.banksyncReconcileUrl($transactionId, $returnState)); exit;
     }
 } catch (Exception $e) {
-    setEventMessages($langs->trans('BankSyncMatchActionFailed', $e->getMessage()), null, 'errors');
+    setEventMessages($langs->trans('BankSyncMatchActionFailed', $langs->trans($e->getMessage())), null, 'errors');
 }
 
 $candidates = array(); $allocationSummary = array(); $manualResults = array();
@@ -130,6 +144,7 @@ try {
         $target = $manualSearch->fetchTarget((string) $storedMatch->target_type, (int) $storedMatch->target_id);
         if (!$target) continue;
         $target['allocated_amount'] = (string) $storedMatch->allocated_amount;
+        if ((string) $storedMatch->target_type === BankSyncMatchManager::TARGET_INTERNAL_TRANSFER) $target['remaining_amount'] = $target['allocated_amount'];
         $target['confidence'] = (int) $storedMatch->confidence;
         $target['reason_codes'] = array('manual');
         $target['match_id'] = (int) $storedMatch->rowid;
@@ -165,13 +180,13 @@ llxHeader('', $langs->trans('BankSyncReconciliation'));
 print load_fiche_titre($langs->trans('BankSyncReconciliation').' #'.$transactionId, '', 'bank');
 $backToListUrl = banksyncReturnToListUrl($returnState);
 print '<div class="tabsAction"><a class="butAction" href="'.dol_escape_htmltag($backToListUrl).'">'.$langs->trans('BackToList').'</a>';
-$canPreviewPosting = ((string) $transaction->bank_event_type === 'bank_fee' || in_array((string) $transaction->status, array('matched', 'posted'), true));
+$canPreviewPosting = !$isIgnored && ((string) $transaction->bank_event_type === 'bank_fee' || in_array((string) $transaction->status, array('matched', 'posted'), true));
 if ($canPreviewPosting) {
     $postingUrl = dol_buildpath('/banksync/posting.php', 1).'?mainmenu=bank&leftmenu=banksync_transactions&id='.$transactionId;
     if ($returnState !== '') $postingUrl .= '&return_state='.rawurlencode($returnState);
     print '<a class="butAction" href="'.dol_escape_htmltag($postingUrl).'">'.$langs->trans('BankSyncOpenPostingPreview').'</a>';
 }
-if ($user->hasRight('banksync', 'import') && (string) $transaction->bank_event_type !== 'bank_fee') {
+if (!$isIgnored && $user->hasRight('banksync', 'import') && (string) $transaction->bank_event_type !== 'bank_fee') {
     print '<form method="POST" action="'.dol_escape_htmltag($_SERVER['PHP_SELF']).'" class="inline-block"><input type="hidden" name="token" value="'.newToken().'"><input type="hidden" name="id" value="'.$transactionId.'"><input type="hidden" name="action" value="refresh">';
     if ($returnState !== '') print '<input type="hidden" name="return_state" value="'.dol_escape_htmltag($returnState).'">';
     print '<button type="submit" class="butAction">'.$langs->trans('BankSyncRefreshCandidates').'</button></form>';
@@ -189,6 +204,21 @@ print '<tr><td>'.$langs->trans('Amount').'</td><td><strong>'.price($transaction-
 print '<tr><td>'.$langs->trans('BankSyncDolibarrBankAccount').'</td><td>'.(!empty($transaction->fk_bank_account) ? dol_escape_htmltag(trim((string) $transaction->bank_account_label) !== '' ? (string) $transaction->bank_account_label : (string) $transaction->bank_account_ref) : '<span class="error">'.$langs->trans('BankSyncUnmapped').'</span>').'</td></tr>';
 $statusLabelKey = 'BankSyncTransactionStatus_'.(string) $transaction->status; $statusLabel = $langs->trans($statusLabelKey); if ($statusLabel === $statusLabelKey) $statusLabel = (string) $transaction->status;
 print '<tr><td>'.$langs->trans('Status').'</td><td>'.dol_escape_htmltag($statusLabel).'</td></tr></table>';
+
+if ($isIgnored) {
+    $ignoredBy = new User($db);
+    $ignoredByName = ((int) $transaction->fk_user_ignore > 0 && $ignoredBy->fetch((int) $transaction->fk_user_ignore) > 0) ? $ignoredBy->getFullName($langs) : '';
+    print '<br><div class="info">'.$langs->trans('BankSyncIgnoredInfo').'<br><strong>'.$langs->trans('BankSyncIgnoreNote').':</strong> '.dol_escape_htmltag((string) $transaction->ignore_note);
+    print '<br><span class="opacitymedium">'.dol_escape_htmltag(trim($ignoredByName.' '.(string) $transaction->date_ignore)).'</span></div>';
+    if ($user->hasRight('banksync', 'import')) {
+        print '<div class="center"><form method="POST" action="'.dol_escape_htmltag($_SERVER['PHP_SELF']).'"><input type="hidden" name="token" value="'.newToken().'"><input type="hidden" name="id" value="'.$transactionId.'"><input type="hidden" name="action" value="restore">';
+        if ($returnState !== '') print '<input type="hidden" name="return_state" value="'.dol_escape_htmltag($returnState).'">';
+        print '<button type="submit" class="button">'.$langs->trans('BankSyncRestoreTransaction').'</button></form></div>';
+    }
+    llxFooter();
+    $db->close();
+    exit;
+}
 
 if (!empty($allocationSummary) && (string) $transaction->bank_event_type !== 'bank_fee') {
     print '<br>'.load_fiche_titre($langs->trans('BankSyncAllocationSummary'), '', 'payment').'<table class="border centpercent">';
@@ -237,7 +267,7 @@ if ((string) $transaction->bank_event_type !== 'bank_fee') {
     print '<form method="GET" action="'.dol_escape_htmltag($_SERVER['PHP_SELF']).'"><input type="hidden" name="mainmenu" value="bank"><input type="hidden" name="leftmenu" value="banksync_transactions"><input type="hidden" name="id" value="'.$transactionId.'"><input type="hidden" name="manual_search" value="1">';
     if ($returnState !== '') print '<input type="hidden" name="return_state" value="'.dol_escape_htmltag($returnState).'">';
     print '<select name="manual_type" class="flat">';
-    $types = array(BankSyncMatchManager::TARGET_CUSTOMER_INVOICE, BankSyncMatchManager::TARGET_SUPPLIER_INVOICE, BankSyncMatchManager::TARGET_SALARY, BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION, BankSyncMatchManager::TARGET_VAT);
+    $types = array(BankSyncMatchManager::TARGET_CUSTOMER_INVOICE, BankSyncMatchManager::TARGET_SUPPLIER_INVOICE, BankSyncMatchManager::TARGET_SALARY, BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION, BankSyncMatchManager::TARGET_VAT, BankSyncMatchManager::TARGET_INTERNAL_TRANSFER);
     foreach ($types as $type) print '<option value="'.dol_escape_htmltag($type).'"'.($manualType === $type ? ' selected' : '').'>'.dol_escape_htmltag(banksyncTargetLabel($langs, $type)).'</option>';
     print '</select> <input type="text" class="minwidth300" name="manual_q" value="'.dol_escape_htmltag((string) $manualQuery).'" placeholder="'.dol_escape_htmltag($langs->trans('BankSyncManualSearchPlaceholder')).'"> <button type="submit" class="button">'.$langs->trans('Search').'</button></form>';
     if ($manualRequested) {
@@ -252,6 +282,14 @@ if ((string) $transaction->bank_event_type !== 'bank_fee') {
         }
         print '</table></div>';
     }
+}
+
+$hasConfirmedMatch = !empty($allocationSummary) && ($allocationSummary['confirmed_count'] + $allocationSummary['posted_count']) > 0;
+if ($user->hasRight('banksync', 'import') && (string) $transaction->status !== 'posted' && !$hasConfirmedMatch) {
+    print '<br>'.load_fiche_titre($langs->trans('BankSyncIgnoreTransaction'), '', '').'<div class="opacitymedium">'.$langs->trans('BankSyncIgnoreHelp').'</div><br>';
+    print '<form method="POST" action="'.dol_escape_htmltag($_SERVER['PHP_SELF']).'"><input type="hidden" name="token" value="'.newToken().'"><input type="hidden" name="id" value="'.$transactionId.'"><input type="hidden" name="action" value="ignore">';
+    if ($returnState !== '') print '<input type="hidden" name="return_state" value="'.dol_escape_htmltag($returnState).'">';
+    print '<input type="text" class="minwidth300" name="ignore_note" maxlength="255" required placeholder="'.dol_escape_htmltag($langs->trans('BankSyncIgnoreNote')).'"> <button type="submit" class="button">'.$langs->trans('BankSyncIgnoreButton').'</button></form>';
 }
 
 print '<br><div class="opacitymedium">'.$langs->trans('BankSyncReconciliationHelp').'</div>';

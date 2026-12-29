@@ -203,7 +203,7 @@ $offset = $page * $limit;
 
 $sql = 'SELECT t.rowid, t.booking_date, t.value_date, t.direction, t.amount, t.currency, t.transaction_type, t.transaction_code,';
 $sql .= ' t.counterparty_name, t.counterparty_account, t.reference, t.external_transaction_id, t.status, t.fk_import,';
-$sql .= ' t.bank_event_type, t.dolibarr_payment_code, t.classification_confidence, t.classification_method, t.fk_bank,';
+$sql .= ' t.bank_event_type, t.dolibarr_payment_code, t.classification_confidence, t.classification_method, t.fk_bank, t.ignore_note,';
 $sql .= ' a.source_account_number, a.mapping_status, a.fk_bank_account,';
 $sql .= ' ba.label AS bank_account_label, ba.ref AS bank_account_ref,';
 $sql .= ' bm.rowid AS match_id, bm.target_type AS match_target_type, bm.confidence AS match_confidence, bm.status AS match_status, bm.match_method AS match_method';
@@ -284,7 +284,9 @@ if ($resql) {
         $returnState = banksyncEncodeReturnState($page, (int) $obj->rowid, $filters);
         $reconcileUrl = dol_buildpath('/banksync/reconcile.php', 1).'?mainmenu=bank&leftmenu=banksync_transactions&id='.(int) $obj->rowid.'&return_state='.rawurlencode($returnState);
         $rememberReturn = "document.cookie='banksync_return=".$returnState."; path=/; max-age=1800; SameSite=Lax';";
-        if ($eventType === 'bank_fee') {
+        if ((string) $obj->status === 'ignored') {
+            print '<a class="small" onclick="'.dol_escape_htmltag($rememberReturn).'" href="'.dol_escape_htmltag($reconcileUrl).'">'.$langs->trans('BankSyncReview').'</a>';
+        } elseif ($eventType === 'bank_fee') {
             print '<span class="badge badge-status4">'.$langs->trans('BankSyncTarget_bank_fee').'</span><br><a class="small" onclick="'.dol_escape_htmltag($rememberReturn).'" href="'.dol_escape_htmltag($reconcileUrl).'">'.$langs->trans('BankSyncReview').'</a>';
         } elseif (!empty($obj->match_id)) {
             $targetKey = 'BankSyncTarget_'.(string) $obj->match_target_type;
@@ -310,6 +312,7 @@ if ($resql) {
         print '</td><td>';
         $sp = banksyncTransactionStatusPresentation($langs, (string) $obj->status);
         print '<span class="badge '.dol_escape_htmltag($sp['class']).'">'.dol_escape_htmltag($sp['label']).'</span>';
+        if ((string) $obj->status === 'ignored' && trim((string) $obj->ignore_note) !== '') print '<br><span class="small opacitymedium">'.dol_escape_htmltag((string) $obj->ignore_note).'</span>';
         print '</td></tr>';
     }
     $db->free($resql);

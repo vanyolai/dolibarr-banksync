@@ -44,7 +44,7 @@ class BankSyncCandidateMatcher
         if (!$transaction) throw new RuntimeException('BankSync transaction not found.');
 
         $this->matchManager->clearSuggested($transactionId);
-        if ((string) $transaction->bank_event_type === 'bank_fee') return array();
+        if ((string) $transaction->bank_event_type === 'bank_fee' || (string) $transaction->status === 'ignored') return array();
 
         $preservedDecisions = array();
         $hasConfirmedOrPosted = false;
@@ -244,7 +244,7 @@ class BankSyncCandidateMatcher
         $sql .= ' WHERE t.entity = '.$this->entity;
         $sql .= ' AND t.fk_bank IS NULL';
         $sql .= " AND COALESCE(t.bank_event_type, '') <> 'bank_fee'";
-        $sql .= " AND t.status <> 'posted'";
+        $sql .= " AND t.status NOT IN ('posted', 'ignored')";
         $sql .= ' AND NOT EXISTS (SELECT 1 FROM '.$this->db->prefix().'banksync_match AS m';
         $sql .= ' WHERE m.entity = t.entity AND m.fk_transaction = t.rowid';
         $sql .= " AND m.status IN ('confirmed', 'posted'))";

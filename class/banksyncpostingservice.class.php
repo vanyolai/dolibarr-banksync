@@ -25,6 +25,9 @@ require_once __DIR__.'/banksyncpostingmanager.class.php';
  */
 class BankSyncPostingService
 {
+    /** Days that may lie between the two bank statements' booking dates of one transfer. */
+    const TRANSFER_WINDOW_DAYS = 7;
+
     /** @var DoliDB */
     private $db;
     /** @var int */
@@ -68,6 +71,7 @@ class BankSyncPostingService
             'thirdparty_id' => 0,
             'bank_fee_accountancy_code' => '',
             'existing_posting' => null,
+            'transfer_existing_line' => null,
             'posting_items' => array(),
         );
 
@@ -78,6 +82,8 @@ class BankSyncPostingService
             $preview['posting_items'] = $this->postingManager->getItemsForPosting((int) $existingPosting->rowid);
             $preview['errors'][] = $existingIsPosted ? 'BankSyncPostingAlreadyPosted' : 'BankSyncPostingAlreadyInProgress';
         }
+
+        if ((string) $transaction->status === 'ignored') $preview['errors'][] = 'BankSyncPostingTransactionIgnored';
 
         if ($preview['bank_account_id'] <= 0) {
             $preview['errors'][] = 'BankSyncPostingMissingBankAccount';
@@ -149,6 +155,9 @@ class BankSyncPostingService
         }
 
         $targetType = (string) $settlements[0]->target_type;
+        if ($targetType === BankSyncMatchManager::TARGET_INTERNAL_TRANSFER) {
+            return $this->buildTransferPreview($transaction, $settlements, $preview, $existingIsPosted);
+        }
         if (!in_array($targetType, array(
             BankSyncMatchManager::TARGET_CUSTOMER_INVOICE,
             BankSyncMatchManager::TARGET_SUPPLIER_INVOICE,
@@ -293,6 +302,8 @@ class BankSyncPostingService
                 $native = $this->postVatPayments($transaction, $preview, $user);
             } elseif ((string) $preview['kind'] === BankSyncMatchManager::TARGET_BANK_FEE) {
                 $native = $this->postBankFee($transaction, $preview, $user);
+            } elseif ((string) $preview['kind'] === BankSyncMatchManager::TARGET_INTERNAL_TRANSFER) {
+                $native = $this->postTransfer($transaction, $preview, $user);
             } else {
                 throw new RuntimeException('BankSyncPostingTargetNotSupportedYet');
             }
@@ -476,6 +487,165 @@ class BankSyncPostingService
         if ($payment->fetch($paymentId, $user) <= 0) throw new RuntimeException('BankSyncPostingPaymentFetchFailed');
         if ((int) $payment->fk_bank <= 0) throw new RuntimeException('BankSyncPostingBankLineCreateFailed');
         return array('native_object_type' => 'payment_various', 'native_object_id' => (int) $paymentId, 'bank_line_id' => (int) $payment->fk_bank, 'items' => array());
+    }
+
+    /**
+     * A transfer moves the whole bank amount between the transaction's bank account and one
+     * other account of the books.
+     *
+     * buildTransferPreview() and postTransfer() are based on SdWa5/banksync 1.2.0
+     * (GPL-3.0-or-later), https://github.com/SdWa5/banksync
+     *
+     * @return array<string,mixed>
+     */
+    private function buildTransferPreview($transaction, array $settlements, array $preview, $existingIsPosted)
+    {
+        $preview['kind'] = BankSyncMatchManager::TARGET_INTERNAL_TRANSFER;
+        if (count($settlements) !== 1) {
+            $preview['errors'][] = 'BankSyncPostingTransferSingleTarget';
+            return $preview;
+        }
+        $match = $settlements[0];
+        $other = new Account($this->db);
+        if ((int) $match->target_id <= 0 || $other->fetch((int) $match->target_id) <= 0) {
+            $preview['errors'][] = 'BankSyncPostingTransferAccountNotFound';
+            return $preview;
+        }
+
+        if (!$existingIsPosted) {
+            if ((int) $other->id === (int) $preview['bank_account_id']) $preview['errors'][] = 'BankSyncPostingTransferSameAccount';
+            if (strtoupper(trim((string) $other->currency_code)) !== strtoupper($preview['currency'])) $preview['errors'][] = 'BankSyncPostingBankCurrencyMismatch';
+
+            $preview['transfer_existing_line'] = $this->findBookedTransfer($transaction, (int) $other->id);
+            if ($preview['transfer_existing_line']) {
+                $preview['warnings'][] = 'BankSyncPostingTransferAlreadyBooked';
+            } else {
+                if (!empty($other->clos)) $preview['errors'][] = 'BankSyncPostingTransferAccountClosed';
+                $preview['payment_code'] = $this->transferPaymentCode($transaction, $other);
+                $preview['payment_mode_id'] = (int) dol_getIdFromCode($this->db, $preview['payment_code'], 'c_paiement', 'code', 'id', 1);
+                if ($preview['payment_mode_id'] <= 0) $preview['errors'][] = 'BankSyncPostingPaymentCodeNotFound';
+            }
+        }
+
+        $label = trim((string) $other->label) !== '' ? (string) $other->label : (string) $other->ref;
+        $preview['rows'][] = array(
+            'target_type' => BankSyncMatchManager::TARGET_INTERNAL_TRANSFER,
+            'target_id' => (int) $other->id,
+            'ref' => (string) $other->ref,
+            'label' => ((float) $transaction->amount < 0 ? '→ ' : '← ').$label,
+            'thirdparty' => '',
+            'allocated_amount' => (float) $match->allocated_amount,
+            'remaining_before' => null,
+            'remaining_after' => null,
+            'url' => '/compta/bank/card.php?id='.(int) $other->id,
+        );
+        $preview['postable'] = empty($preview['errors']);
+        return $preview;
+    }
+
+    /**
+     * Books the transfer like Dolibarr's own transfer screen: one line on each account, linked to
+     * each other. When both accounts are imported, each statement holds its own side of the same
+     * transfer. The side posted second therefore takes over the line that is already booked.
+     *
+     * @return array<string,mixed>
+     */
+    private function postTransfer($transaction, $preview, $user)
+    {
+        $otherId = (int) $preview['rows'][0]['target_id'];
+        $booked = $this->findBookedTransfer($transaction, $otherId);
+        // The person confirmed either "book" or "link", so a change in between needs a new look.
+        if ((bool) $booked !== (bool) $preview['transfer_existing_line']) throw new RuntimeException('BankSyncPostingTransferChanged');
+        if ($booked) {
+            return $this->transferResult((int) $booked['line_id'], (int) $booked['other_line_id'], $otherId, abs((float) $transaction->amount));
+        }
+
+        $own = new Account($this->db);
+        if ($own->fetch((int) $preview['bank_account_id']) <= 0) throw new RuntimeException('BankSyncPostingBankAccountNotFound');
+        $other = new Account($this->db);
+        if ($other->fetch($otherId) <= 0) throw new RuntimeException('BankSyncPostingTransferAccountNotFound');
+
+        $amount = (float) $transaction->amount;
+        $type = (string) $preview['payment_code'];
+        $date = $this->sqlDateToTimestamp((string) $preview['booking_date']);
+        $label = $this->transferLabel($transaction);
+        $reference = $this->bankReference($transaction);
+        $note = $this->auditNote($transaction);
+
+        $ownLine = $own->addline($date, $type, $label, $amount, $reference, 0, $user, '', '', '', null, '', null, $note);
+        if ($ownLine <= 0) throw new RuntimeException($own->error ? $own->error : 'BankSyncPostingBankLineCreateFailed');
+        $otherLine = $other->addline($date, $type, $label, -$amount, $reference, 0, $user, '', '', '', null, '', null, $note);
+        if ($otherLine <= 0) throw new RuntimeException($other->error ? $other->error : 'BankSyncPostingBankLineCreateFailed');
+        $lineUrl = DOL_URL_ROOT.'/compta/bank/line.php?rowid=';
+        if ($own->add_url_line($ownLine, $otherLine, $lineUrl, '(banktransfert)', 'banktransfert') <= 0
+            || $other->add_url_line($otherLine, $ownLine, $lineUrl, '(banktransfert)', 'banktransfert') <= 0) {
+            throw new RuntimeException('BankSyncPostingTransferLinkFailed');
+        }
+
+        return $this->transferResult((int) $ownLine, (int) $otherLine, $otherId, abs($amount));
+    }
+
+    private function transferResult($ownLine, $otherLine, $otherAccountId, $amount)
+    {
+        return array(
+            'native_object_type' => 'bank_transfer',
+            'native_object_id' => $ownLine,
+            'bank_line_id' => $ownLine,
+            'items' => array(array(
+                'target_type' => BankSyncMatchManager::TARGET_INTERNAL_TRANSFER,
+                'target_id' => $otherAccountId,
+                'native_object_type' => 'bank_transfer',
+                'native_object_id' => $otherLine,
+                'bank_line_id' => $otherLine,
+                'amount' => $amount,
+            )),
+        );
+    }
+
+    /**
+     * Finds a transfer between the two accounts that is already in the books, posted from the
+     * other account's statement or entered by hand, and that no transaction has claimed yet.
+     * Only `banksync_posting.fk_bank` is a claim; the posting item names the other account's line,
+     * which stays free for that account's own statement.
+     *
+     * @return array{line_id:int,other_line_id:int,date:string}|null
+     */
+    private function findBookedTransfer($transaction, $otherAccountId)
+    {
+        $prefix = $this->db->prefix();
+        $date = "'".$this->db->escape((string) $transaction->booking_date)."'";
+        $sql = 'SELECT b.rowid, bo.rowid AS other_rowid, b.dateo';
+        $sql .= ' FROM '.$prefix.'bank AS b';
+        $sql .= ' INNER JOIN '.$prefix."bank_url AS bu ON bu.fk_bank = b.rowid AND bu.type = 'banktransfert'";
+        $sql .= ' INNER JOIN '.$prefix.'bank AS bo ON bo.rowid = bu.url_id AND bo.fk_account = '.((int) $otherAccountId);
+        $sql .= ' WHERE b.fk_account = '.((int) $transaction->fk_bank_account);
+        $sql .= ' AND ABS(b.amount - ('.number_format((float) $transaction->amount, 8, '.', '').')) < 0.00001';
+        $sql .= ' AND ABS(DATEDIFF(b.dateo, '.$date.')) <= '.self::TRANSFER_WINDOW_DAYS;
+        $sql .= ' AND NOT EXISTS (SELECT 1 FROM '.$prefix.'banksync_posting AS p WHERE p.fk_bank = b.rowid)';
+        $sql .= ' ORDER BY ABS(DATEDIFF(b.dateo, '.$date.')) ASC, b.rowid ASC LIMIT 1';
+        $resql = $this->db->query($sql);
+        if (!$resql) throw new RuntimeException($this->db->lasterror());
+        $obj = $this->db->fetch_object($resql);
+        $this->db->free($resql);
+        if (!$obj) return null;
+        return array('line_id' => (int) $obj->rowid, 'other_line_id' => (int) $obj->other_rowid, 'date' => (string) $obj->dateo);
+    }
+
+    /** Dolibarr's cash accounts accept nothing but cash lines, as its own transfer screen knows. */
+    private function transferPaymentCode($transaction, $other)
+    {
+        if ((int) $other->type === Account::TYPE_CASH) return 'LIQ';
+        $own = new Account($this->db);
+        if ((int) $transaction->fk_bank_account > 0 && $own->fetch((int) $transaction->fk_bank_account) > 0 && (int) $own->type === Account::TYPE_CASH) return 'LIQ';
+        $code = trim((string) $transaction->dolibarr_payment_code);
+        return $code !== '' ? $code : 'VIR';
+    }
+
+    private function transferLabel($transaction)
+    {
+        $label = trim(trim((string) $transaction->counterparty_name).' '.trim((string) $transaction->reference));
+        if ($label === '') return '(banktransfert)';
+        return function_exists('mb_substr') ? mb_substr($label, 0, 255, 'UTF-8') : substr($label, 0, 255);
     }
 
     private function inferBankFeePaymentCode($transaction)

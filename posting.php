@@ -58,6 +58,7 @@ function banksyncPostingOperationLabel($langs, $kind)
         case BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION: return $langs->trans('BankSyncPostingNativeSocialContribution');
         case BankSyncMatchManager::TARGET_VAT: return $langs->trans('BankSyncPostingNativeVatPayment');
         case BankSyncMatchManager::TARGET_BANK_FEE: return $langs->trans('BankSyncPostingNativeBankFee');
+        case BankSyncMatchManager::TARGET_INTERNAL_TRANSFER: return $langs->trans('BankSyncPostingNativeTransfer');
         default: return $langs->trans('BankSyncPostingTargetNotSupportedYet');
     }
 }
@@ -69,6 +70,7 @@ function banksyncCanNativePost($user, $kind)
     if ((string) $kind === BankSyncMatchManager::TARGET_SUPPLIER_INVOICE) return ($user->hasRight('fournisseur', 'facture', 'creer') || $user->hasRight('supplier_invoice', 'creer'));
     if ((string) $kind === BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION || (string) $kind === BankSyncMatchManager::TARGET_VAT) return $user->hasRight('tax', 'charges', 'creer');
     if ((string) $kind === BankSyncMatchManager::TARGET_BANK_FEE) return $user->hasRight('banque', 'modifier');
+    if ((string) $kind === BankSyncMatchManager::TARGET_INTERNAL_TRANSFER) return $user->hasRight('banque', 'transfer');
     return false;
 }
 
@@ -82,6 +84,7 @@ function banksyncNativeObjectUrl($type, $id)
         case 'payment_social': return '/compta/payment_sc/card.php?id='.$id;
         case 'payment_vat': return '/compta/tva/payments.php?mode=tvaonly';
         case 'payment_various': return '/compta/bank/various_payment/card.php?id='.$id;
+        case 'bank_transfer': return '/compta/bank/line.php?rowid='.$id;
         default: return '';
     }
 }
@@ -99,6 +102,7 @@ $canPost = banksyncCanNativePost($user, (string) $preview['kind']);
 if ($action === 'post' && $confirm === 'yes') {
     if (!$canPost) accessforbidden($langs->trans('BankSyncPostingNoPermission'));
     try {
+        if ((bool) GETPOSTINT('link_line') !== !empty($preview['transfer_existing_line'])) throw new RuntimeException('BankSyncPostingTransferChanged');
         $result = $posting->post($transaction, $user);
         if (!empty($result['items']) && count($result['items']) > 1) {
             setEventMessages($langs->trans('BankSyncPostingCompositeSuccess', count($result['items'])), null, 'mesgs');
@@ -180,6 +184,10 @@ if (!empty($preview['errors'])) {
 if (!empty($preview['warnings'])) {
     print '<br>'.load_fiche_titre($langs->trans('Warnings'), '', 'warning').'<div class="warning">';
     foreach (array_unique($preview['warnings']) as $message) print '<div>'.dol_escape_htmltag(banksyncPostingMessage($langs, $message)).'</div>';
+    if (!empty($preview['transfer_existing_line'])) {
+        $line = $preview['transfer_existing_line'];
+        print '<div><a href="'.dol_buildpath('/compta/bank/line.php?rowid='.(int) $line['line_id'], 1).'">'.$langs->trans('BankSyncPostingBankLine').' #'.((int) $line['line_id']).'</a> ('.dol_escape_htmltag((string) $line['date']).')</div>';
+    }
     print '</div>';
 }
 
@@ -209,11 +217,12 @@ if (abs((float) $preview['rounding_difference']) > 0.00001) {
 
 if ($action === 'ask_post' && !empty($preview['postable']) && !$alreadyPosted) {
     if ($canPost) {
-        print '<br><div class="warning"><strong>'.$langs->trans('BankSyncPostConfirmTitle').'</strong><br>'.$langs->trans('BankSyncPostConfirmQuestion').'</div>';
+        print '<br><div class="warning"><strong>'.$langs->trans('BankSyncPostConfirmTitle').'</strong><br>'.$langs->trans(!empty($preview['transfer_existing_line']) ? 'BankSyncPostConfirmLinkQuestion' : 'BankSyncPostConfirmQuestion').'</div>';
         print '<div class="center"><form method="POST" action="'.dol_escape_htmltag($_SERVER['PHP_SELF']).'" class="inline-block">';
         print '<input type="hidden" name="token" value="'.newToken().'">';
         print '<input type="hidden" name="mainmenu" value="bank"><input type="hidden" name="leftmenu" value="banksync_transactions">';
         print '<input type="hidden" name="id" value="'.$transactionId.'"><input type="hidden" name="action" value="post"><input type="hidden" name="confirm" value="yes">';
+        if (!empty($preview['transfer_existing_line'])) print '<input type="hidden" name="link_line" value="'.(int) $preview['transfer_existing_line']['line_id'].'">';
         if ($returnState !== '') print '<input type="hidden" name="return_state" value="'.dol_escape_htmltag($returnState).'">';
         print '<button type="submit" class="button button-save">'.$langs->trans('BankSyncPostConfirmButton').'</button></form> ';
         print '<a class="button" href="'.dol_escape_htmltag(banksyncPostingSelfUrl($transactionId, $returnState)).'">'.$langs->trans('Cancel').'</a></div>';

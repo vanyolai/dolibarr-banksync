@@ -67,6 +67,7 @@ Notes:
   - `posted`: native Dolibarr posting has been created
 - For invoice/salary/tax-like business objects, `matched` normally means confirmed allocations balance the bank transaction within reconciliation tolerance.
 - A classified standalone bank fee has no business object to allocate against, so it becomes `matched` immediately after classification. It must not stay in the `new` reconciliation queue.
+  - `ignored`: a person decided, with a reason, that the row must never be booked; it is excluded from matching and posting until restored
 - **Ready for posting is not a transaction status.** It is only a posting-preview result indicating that the already reconciled transaction currently satisfies the native posting preconditions.
 - A candidate may be confirmed with a manually adjusted allocation amount.
 - Multiple invoices can be confirmed progressively until the full bank amount is allocated.
@@ -91,6 +92,7 @@ Notes:
 - Native targets currently implemented for the first posting milestone:
   - customer invoice -> `Paiement::create()` + `Paiement::addPaymentToBank()`
   - supplier invoice -> `PaiementFourn::create()` + inherited `addPaymentToBank()`
+  - internal transfer -> `Account::addline()` on both accounts + `Account::add_url_line()`, as Dolibarr's own transfer screen does; the statement posted second links to the booked line (same accounts and amount, at most 7 days apart) instead of booking it again
   - bank fees -> `PaymentVarious::create()`; Dolibarr itself creates and links the bank line through `Account::addline()`
 - Planned later native targets include salary (`PaymentSalary`) and social contribution/tax (`PaymentSocialContribution` or the corresponding native workflow).
 - Posting is always an explicit preview -> confirmation workflow. Viewing the preview never creates a native record.

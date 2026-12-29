@@ -37,6 +37,8 @@ class BankSyncManualSearch
                 return $this->searchSocialContributions($transaction, $query, $limit);
             case BankSyncMatchManager::TARGET_VAT:
                 return $this->searchVatDeclarations($transaction, $query, $limit);
+            case BankSyncMatchManager::TARGET_INTERNAL_TRANSFER:
+                return $this->searchBankAccounts($transaction, $query, $limit);
             default:
                 return array();
         }
@@ -105,6 +107,10 @@ class BankSyncManualSearch
                     'remaining_amount' => $this->decimal($remaining),
                     'url' => '/compta/sociales/card.php?id='.(int) $obj->rowid,
                 );
+
+            case BankSyncMatchManager::TARGET_INTERNAL_TRANSFER:
+                $rows = $this->fetchBankAccounts(' AND rowid = '.$targetId, 1, 0);
+                return $rows ? $rows[0] : null;
 
             case BankSyncMatchManager::TARGET_VAT:
                 $sql = 'SELECT v.rowid, v.datev AS target_date, v.amount, v.label,';
@@ -199,6 +205,37 @@ class BankSyncManualSearch
             'remaining_amount' => $this->decimal($remaining),
             'url' => $urlPrefix.(int) $obj->rowid,
         );
+    }
+
+    /** The other open bank accounts of the books. A transfer always takes the whole bank amount. */
+    private function searchBankAccounts($transaction, $query, $limit)
+    {
+        $filter = ' AND clos = 0'.$this->textFilter($query, array('ref', 'label', 'number', 'iban_prefix'));
+        $filter .= " AND currency_code = '".$this->db->escape((string) $transaction->currency)."'";
+        if (!empty($transaction->fk_bank_account)) $filter .= ' AND rowid <> '.((int) $transaction->fk_bank_account);
+        return $this->fetchBankAccounts($filter, $limit, abs((float) $transaction->amount));
+    }
+
+    private function fetchBankAccounts($filter, $limit, $amount)
+    {
+        $rows = array();
+        $sql = 'SELECT rowid, ref, label FROM '.$this->db->prefix().'bank_account WHERE entity = '.$this->entity.$filter;
+        $sql .= ' ORDER BY label ASC'.$this->db->plimit((int) $limit, 0);
+        $resql = $this->db->query($sql);
+        if (!$resql) return $rows;
+        while ($obj = $this->db->fetch_object($resql)) {
+            $rows[] = array(
+                'target_type' => BankSyncMatchManager::TARGET_INTERNAL_TRANSFER,
+                'target_id' => (int) $obj->rowid,
+                'ref' => (string) $obj->ref,
+                'label' => (string) $obj->label,
+                'date' => '',
+                'remaining_amount' => $this->decimal($amount),
+                'url' => '/compta/bank/card.php?id='.(int) $obj->rowid,
+            );
+        }
+        $this->db->free($resql);
+        return $rows;
     }
 
     private function searchSalaries($transaction, $query, $limit)
