@@ -62,6 +62,8 @@ Notes:
   - Two or more matches, all with the same partner, count as a partner-name match, so the auto-confirm rules above apply with all their other conditions.
   - A match that was confirmed automatically on such evidence is marked `auto-confirm:learned:` and never serves as evidence itself, so one mistake cannot confirm the next. Rejecting a match takes its evidence away.
   - Nothing extra is stored; the evidence is read from the matches each time.
+- A confirmed match whose document was deleted in Dolibarr is released, both by the batch search and when the transaction is opened. The row stays as a rejected one (`released:target-deleted`), and the review page says what happened. Posted matches are never touched.
+- Once confirmed matches cover the bank amount, nothing more can be confirmed for that transaction. The confirmed documents come first in the list.
 - Some counterparties collect for several companies (couriers with cash on delivery, marketplaces, payment providers). They are recognised by rule, never by a name in the code: the name is listed in the setup (`BANKSYNC_COLLECTOR_NAMES`), or people have already confirmed its payments for more than one partner.
   - The name of a collector says nothing about the invoice, so its earlier matches do not count. The only open invoice with the same amount and a close date becomes a strong suggestion (85%). It is never confirmed automatically.
   - An invoice of the collector itself still counts by its name, but another invoice with the same amount stops the automatic confirmation.

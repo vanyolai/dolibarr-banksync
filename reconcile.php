@@ -96,6 +96,7 @@ try {
     if ($action === 'confirm') {
         foreach ($matchManager->getForTransaction($transactionId) as $match) {
             if ((int) $match->rowid !== GETPOSTINT('match_id')) continue;
+            if ($matchManager->isCoveredByOthers($transactionId, (string) $match->target_type, (int) $match->target_id)) throw new RuntimeException('BankSyncAlreadyFullyMatched');
             $requested = GETPOST('allocated_amount', 'alphanohtml');
             banksyncCheckAllocation($manualSearch, (string) $match->target_type, (int) $match->target_id, $requested !== '' ? $requested : $match->allocated_amount, $transactionId);
         }
@@ -117,6 +118,7 @@ try {
         $targetType = GETPOST('target_type', 'alpha');
         $targetId = GETPOSTINT('target_id');
         $allocatedAmount = GETPOST('allocated_amount', 'alphanohtml');
+        if ($matchManager->isCoveredByOthers($transactionId, $targetType, $targetId)) throw new RuntimeException('BankSyncAlreadyFullyMatched');
         banksyncCheckAllocation($manualSearch, $targetType, $targetId, $allocatedAmount, $transactionId);
         $matchManager->upsert($transactionId, $targetType, $targetId, $allocatedAmount, 0, 'manual', 'confirmed', $user->id);
         setEventMessages($langs->trans('BankSyncManualMatchConfirmed'), null, 'mesgs');
@@ -147,6 +149,11 @@ try {
         $candidates[] = $target;
         $candidateKeys[$key] = true;
     }
+    // What makes up the allocated amount comes first; the order is otherwise kept.
+    $settled = array_filter($candidates, function ($candidate) {
+        return in_array((string) $candidate['status'], array('confirmed', 'posted'), true);
+    });
+    $candidates = array_merge($settled, array_diff_key($candidates, $settled));
     // The search above may have confirmed a match and changed the status.
     $transaction = $matcher->fetchTransaction($transactionId);
     $allocationSummary = $matchManager->getAllocationSummary($transactionId);
@@ -226,6 +233,12 @@ if ($isIgnored) {
 }
 
 print load_fiche_titre($langs->trans('BankSyncCandidates'), '', '');
+if (empty($allocationSummary['balanced'])) {
+    foreach ($matchManager->getForTransaction($transactionId) as $match) {
+        if ((string) $match->match_method !== BankSyncMatchManager::METHOD_TARGET_DELETED) continue;
+        print BankSyncTransactionCard::info($langs->trans('BankSyncTargetDeleted', price($match->allocated_amount).' '.$currency));
+    }
+}
 if (empty($allocationSummary['balanced']) && BankSyncMatchManager::isLikelyForeignPurchase($transaction)) print BankSyncTransactionCard::info($langs->trans('BankSyncLikelyForeignPurchase'));
 if (empty($allocationSummary['balanced']) && in_array((string) $transaction->bank_event_type, array('card', 'transfer', 'direct_debit', 'other'), true) && $matcher->isCollector($transaction)) print BankSyncTransactionCard::info($langs->trans('BankSyncCollectorHint'));
 if ((string) $transaction->bank_event_type === 'bank_fee') print BankSyncTransactionCard::info($langs->trans('BankSyncBankFeeNoBusinessMatch'));
@@ -248,7 +261,7 @@ else {
         print '</td><td class="right">';
         if ($user->hasRight('banksync', 'import') && !empty($candidate['match_id'])) {
             $isTaken = !empty($candidate['auto_blocker']) && (string) $candidate['auto_blocker']['code'] === 'confirmed_elsewhere';
-            if ($status !== 'confirmed' && $status !== 'posted' && !$isTaken) {
+            if ($status !== 'confirmed' && $status !== 'posted' && !$isTaken && empty($allocationSummary['balanced'])) {
                 print '<form method="POST" action="'.dol_escape_htmltag($_SERVER['PHP_SELF']).'" class="inline-block"><input type="hidden" name="token" value="'.newToken().'"><input type="hidden" name="id" value="'.$transactionId.'"><input type="hidden" name="match_id" value="'.(int) $candidate['match_id'].'"><input type="hidden" name="action" value="confirm">';
                 if ($returnState !== '') print '<input type="hidden" name="return_state" value="'.dol_escape_htmltag($returnState).'">';
                 print '<input class="flat right width100" type="text" name="allocated_amount" value="'.dol_escape_htmltag(banksyncCompactDecimalInput($candidate['allocated_amount'])).'"> <button type="submit" class="button button-save">'.$langs->trans('BankSyncConfirmMatch').'</button></form> ';

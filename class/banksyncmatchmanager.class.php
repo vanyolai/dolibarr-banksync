@@ -24,6 +24,19 @@ class BankSyncMatchManager
     /** Start of the match method when the partner is known only from earlier matches. */
     const METHOD_LEARNED = 'auto-confirm:learned:';
 
+    /** Match method of a confirmed match that was released because its document is gone. */
+    const METHOD_TARGET_DELETED = 'released:target-deleted';
+
+    /** Table that holds the documents of a target type. */
+    const TARGET_TABLES = array(
+        self::TARGET_CUSTOMER_INVOICE => 'facture',
+        self::TARGET_SUPPLIER_INVOICE => 'facture_fourn',
+        self::TARGET_SALARY => 'salary',
+        self::TARGET_SOCIAL_CONTRIBUTION => 'chargesociales',
+        self::TARGET_VAT => 'tva',
+        self::TARGET_INTERNAL_TRANSFER => 'bank_account',
+    );
+
     /** @var DoliDB */
     private $db;
     /** @var int */
@@ -134,6 +147,53 @@ class BankSyncMatchManager
         while ($obj = $this->db->fetch_object($resql)) $reserved[(int) $obj->target_id] = array('amount' => (float) $obj->amount, 'transaction_id' => (int) $obj->fk_transaction);
         $this->db->free($resql);
         return $reserved;
+    }
+
+    /**
+     * Releases confirmed, not yet posted matches whose document was deleted in Dolibarr, for
+     * example to be imported again. Otherwise they would keep the transaction reconciled with
+     * nothing to show for it. The rows stay as rejected ones, with their own method.
+     *
+     * @param int $transactionId 0 = all transactions
+     * @return int Number of released matches
+     */
+    public function releaseDeletedTargets($userId, $transactionId = 0)
+    {
+        $released = array();
+        foreach (self::TARGET_TABLES as $type => $table) {
+            $sql = 'SELECT m.rowid, m.fk_transaction FROM '.$this->db->prefix().'banksync_match AS m';
+            $sql .= ' INNER JOIN '.$this->db->prefix().'banksync_transaction AS t ON t.rowid = m.fk_transaction AND t.entity = m.entity';
+            $sql .= ' LEFT JOIN '.$this->db->prefix().$table.' AS d ON d.rowid = m.target_id';
+            $sql .= ' WHERE m.entity = '.$this->entity." AND m.target_type = '".$this->db->escape($type)."' AND m.status = 'confirmed'";
+            $sql .= " AND t.status <> 'posted' AND d.rowid IS NULL";
+            if ((int) $transactionId > 0) $sql .= ' AND m.fk_transaction = '.((int) $transactionId);
+            $resql = $this->db->query($sql);
+            if (!$resql) throw new RuntimeException($this->db->lasterror());
+            while ($obj = $this->db->fetch_object($resql)) $released[(int) $obj->rowid] = (int) $obj->fk_transaction;
+            $this->db->free($resql);
+        }
+        foreach ($released as $matchId => $id) {
+            $sql = 'UPDATE '.$this->db->prefix()."banksync_match SET match_method = '".$this->db->escape(self::METHOD_TARGET_DELETED)."'";
+            $sql .= ' WHERE rowid = '.$matchId.' AND entity = '.$this->entity;
+            if (!$this->db->query($sql)) throw new RuntimeException($this->db->lasterror());
+            $this->setStatus($matchId, 'rejected', $userId, $id);
+        }
+        return count($released);
+    }
+
+    /** True when other confirmed matches already cover the whole bank amount. */
+    public function isCoveredByOthers($transactionId, $targetType, $targetId)
+    {
+        $summary = $this->getAllocationSummary($transactionId);
+        $others = 0.0;
+        $found = false;
+        foreach ($this->getForTransaction($transactionId) as $match) {
+            if (!in_array((string) $match->status, array('confirmed', 'posted'), true)) continue;
+            if ((string) $match->target_type === (string) $targetType && (int) $match->target_id === (int) $targetId) continue;
+            $others += (float) $match->allocated_amount;
+            $found = true;
+        }
+        return $found && abs((float) $summary['target_amount'] - $others) <= (float) $summary['tolerance'] + 0.00001;
     }
 
     public function getForTransaction($transactionId)
