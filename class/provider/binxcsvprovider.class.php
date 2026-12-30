@@ -50,6 +50,11 @@ class BinxCsvProvider implements BankDataProviderInterface
         return 'file';
     }
 
+    public function fetchAll(array $context)
+    {
+        return array($this->fetch($context));
+    }
+
     /**
      * @param array<string,mixed> $context Context containing path
      * @return BankStatement

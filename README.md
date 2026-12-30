@@ -292,6 +292,7 @@ Smoke tests that do not require a Dolibarr runtime:
 
 ```bash
 php tests/binx_parser_smoke.php
+php tests/wise_parser_smoke.php
 php tests/classifier_smoke.php
 php tests/name_matcher_smoke.php
 php tests/account_number_smoke.php
@@ -308,7 +309,7 @@ GitHub Actions also runs `php -l` against every PHP file on pushes and pull requ
 5. Implement native social-contribution/tax posting through the corresponding Dolibarr workflow.
 6. Add controlled internal-transfer and unmatched-generic-bank workflows.
 7. Add a button that reverses a posting; so far the native payment has to be deleted in Dolibarr, after which the transaction reopens.
-8. Add a Wise API provider.
+8. Add a Wise API provider (Wise does not offer statements over a personal token for EU accounts; until then the CSV import covers it).
 9. Add CAMT.053 / MT940 statement providers.
 
 ## License

@@ -11,7 +11,7 @@ consumer prefix:  htdocs/custom/banksync
 subtree mode:     squashed
 ```
 
-Current production/integration version: **0.6.16**.
+Current production/integration version: **0.6.17**.
 
 ## Architectural model
 

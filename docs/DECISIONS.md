@@ -33,6 +33,14 @@ Notes:
 - `CAPA` counterparty-account data must not be treated as an IBAN/partner bank account; BinX may place card-related identifiers there.
 - `CHRG` rows are separate real bank movements but are normally companion fees, not invoice payments.
 
+## Wise CSV import
+
+- The source is the "transaction history" CSV export. Its headers are in the language of the account, so the columns are read by position and every row is checked strictly; a file that does not fit is refused as a whole.
+- One file holds all currency balances and becomes one statement, and one source account to map, per currency. The export has no account number, so the source account is called `WISE`.
+- Amounts are net of the Wise fee. The fee becomes a bank-fee entry of its own, so that the payment equals the invoice and both entries together equal the balance movement.
+- When Wise converted a payment, the amount in the currency of the merchant is added to the bank reference.
+- Only `COMPLETED` rows are imported; the number of the others is shown.
+
 ## Reconciliation policy
 
 - Automatic matching is normally advisory.
@@ -71,6 +79,7 @@ Notes:
 - Some counterparties collect for several companies (couriers with cash on delivery, marketplaces, payment providers). They are recognised by rule, never by a name in the code: the name is listed in the setup (`BANKSYNC_COLLECTOR_NAMES`), or people have already confirmed its payments for more than one partner.
   - The name of a collector says nothing about the invoice, so its earlier matches do not count. The only open invoice with the same amount and a close date becomes a strong suggestion (85%). It is never confirmed automatically.
   - An invoice of the collector itself still counts by its name, but another invoice with the same amount stops the automatic confirmation.
+- A transfer between own accounts is confirmed automatically when the counterparty name on one side is the company's own name, and exactly one opposite movement of the same amount exists on another mapped account within 3 days. When there are several, or only the name fits, it stays a suggestion.
 - A transfer to a clearly identified partner gets a higher score when exactly one of the partner's open invoices has that amount. The score alone never confirms it; the auto-confirm rules above decide.
 - Bank account numbers are compared in one canonical form: the 16-digit, 24-digit and IBAN spellings of a Hungarian account are the same account.
 - A configured tax/VAT destination account only identifies the domain. A candidate still needs an unpaid native contribution or VAT declaration; when none exists, the reconciliation page says so.
