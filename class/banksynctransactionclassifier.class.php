@@ -43,6 +43,10 @@ class BankSyncTransactionClassifier
             if ($code === 'CDPT') {
                 return $this->apply($transaction, self::TYPE_TRANSFER, 'VIR', 100, 'binx_code:CDPT');
             }
+            // Electronic money sent to another BinX account.
+            if ($code === 'ITRF') {
+                return $this->apply($transaction, self::TYPE_TRANSFER, 'VIR', 100, 'binx_code:ITRF');
+            }
             if ($code === 'CAPA') {
                 return $this->apply($transaction, self::TYPE_CARD, 'CB', 100, 'binx_code:CAPA');
             }

@@ -176,6 +176,8 @@ class BankSyncPostingService
         }
         $preview['kind'] = $targetType;
         $preview['payment_code'] = trim((string) $transaction->dolibarr_payment_code);
+        // A bank code that the classifier does not know yet should not block the posting.
+        if ($preview['payment_code'] === '' && in_array((string) $transaction->bank_event_type, array('', 'other'), true)) $preview['payment_code'] = 'VIR';
         if (!$existingIsPosted) {
             if ($preview['payment_code'] === '') {
                 $preview['errors'][] = 'BankSyncPostingMissingPaymentCode';

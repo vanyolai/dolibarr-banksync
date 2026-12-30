@@ -10,7 +10,7 @@
  */
 class BankSyncSchema
 {
-    const VERSION = '0.6.15';
+    const VERSION = '0.6.16';
 
     /**
      * @param DoliDB $db Database handler
@@ -164,6 +164,11 @@ class BankSyncSchema
         // a separate explicit workflow, but reconciliation must not leave it in the "new" queue.
         self::query($db, "UPDATE {$prefix}banksync_transaction SET status = 'matched'"
             ." WHERE bank_event_type = 'bank_fee' AND status = 'new'");
+
+        // Up to 0.6.15 the BinX code ITRF was unknown, so these had no payment code to post with.
+        self::query($db, "UPDATE {$prefix}banksync_transaction SET bank_event_type = 'transfer', dolibarr_payment_code = 'VIR',"
+            ." classification_confidence = 100, classification_method = 'binx_code:ITRF'"
+            ." WHERE provider = 'binx_csv' AND transaction_code = 'ITRF' AND bank_event_type = 'other' AND status <> 'posted'");
 
         // Up to 0.6.9 a whole-forint payment could be confirmed with the fraction of the invoice
         // total (34,694.98 for 34,695), which blocked its posting as a rounding difference.
