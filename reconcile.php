@@ -273,6 +273,11 @@ else {
             }
         }
         print '</td></tr>';
+        if (!empty($candidate['split_with'])) {
+            $links = array();
+            foreach ($candidate['split_with'] as $otherId => $otherAmount) $links[] = '<a href="'.dol_escape_htmltag(banksyncReconcileUrl($otherId, $returnState)).'">#'.((int) $otherId).'</a> ('.BankSyncTransactionCard::money($otherAmount, $currency).')';
+            print '<tr class="oddeven"><td colspan="10">'.img_info().' '.$langs->trans('BankSyncSplitWith', implode(', ', $links)).'</td></tr>';
+        }
         if ($status === 'suggested' && !empty($candidate['auto_blocker'])) {
             // Full-width line below the candidate: the reason column is too narrow for a sentence.
             $blockingId = (int) $candidate['auto_blocker']['transaction_id'];
