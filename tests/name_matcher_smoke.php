@@ -17,6 +17,8 @@ $cases = array(
     array('Riel Elektronikai Kft.', 'RIEL Elektronikai Korlátolt Felelősségű Társaság', false, 2),
     array('SIMPLEP*anrodiszlec', 'ANRO Épületdíszítés Kft.', true, 1),
     array('MOL 25055 sz. toltoall', 'MOL MAGYAR OLAJ- ÉS GÁZIPARI NYILVÁNOSAN MŰKÖDŐ RÉSZVÉNYTÁRSASÁG ÁLTAL KÉPVISELT CSOPORTOS ÁFA', true, 1),
+    array('Mol*OrderNr 3387037', 'MOL Nyrt.', true, 0),
+    array('Mol*Voltus GmbH', 'Voltus GmbH', true, 2),
     array('MOLNAR PEKSEG', 'MOL Nyrt.', true, 0),
     array('SIMPLEP*autoszerviz', 'Autó Alkatrész Kft.', true, 0),
     array('anrodiszlec', 'ANRO Épületdíszítés Kft.', false, 0),
@@ -36,6 +38,11 @@ foreach (array('C.UTF-8', 'C') as $locale) {
 foreach (array('MOL 25055 sz. toltoall' => 'mol', 'TESCO EXPRESS 41040' => 'tesco express', 'VASUDVAR' => '', '4IG' => '') as $merchant => $chain) {
     if (BankSyncNameMatcher::chainName((string) $merchant) === $chain) continue;
     fwrite(STDERR, 'chainName '.$merchant.': got '.BankSyncNameMatcher::chainName((string) $merchant)."\n");
+    $failures++;
+}
+foreach (array('Express One - Softpos' => true, 'EXPRESS ONE Hungary Kft.' => true, 'Expressz Onelli' => false, 'My Express One' => false, 'Foxpost Zrt.' => true, '' => false) as $name => $expected) {
+    if (BankSyncNameMatcher::startsWithAnyName($name, "Express One\r\n\r\nFOXPOST") === $expected) continue;
+    fwrite(STDERR, 'startsWithAnyName '.$name."\n");
     $failures++;
 }
 if ($failures) exit(1);

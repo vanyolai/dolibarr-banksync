@@ -231,7 +231,6 @@ The first native-posting milestone intentionally blocks:
 - foreign-currency transactions (until an explicit exchange-rate workflow exists);
 - refund of a credit note, that is, money in the opposite direction;
 - mixed native target types in one transaction;
-- invoice allocations spanning multiple third parties in one native payment;
 - rounding differences of contributions and VAT, and of invoices until the two rounding accounts are set in BankSync setup;
 - allocations that exceed the invoice's current outstanding amount.
 

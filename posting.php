@@ -12,6 +12,7 @@ require_once __DIR__.'/lib/banksync.lib.php';
 require_once __DIR__.'/class/banksyncschema.class.php';
 require_once __DIR__.'/class/banksynccandidatematcher.class.php';
 require_once __DIR__.'/class/banksyncpostingservice.class.php';
+require_once __DIR__.'/class/banksynctransactioncard.class.php';
 
 $langs->load('banksync@banksync');
 if (!isModEnabled('banksync')) accessforbidden('BankSync module is not enabled.');
@@ -124,18 +125,39 @@ $existingPosting = isset($preview['existing_posting']) ? $preview['existing_post
 $alreadyPosted = ($existingPosting && (string) $existingPosting->status === 'posted');
 
 llxHeader('', $langs->trans('BankSyncPostingPreview'));
-print load_fiche_titre($langs->trans('BankSyncPostingPreview').' #'.$transactionId, '', 'bank');
+$form = new Form($db);
+$currency = (string) $preview['currency'];
+$pageUrl = banksyncPostingSelfUrl($transactionId, $returnState);
+$postable = !empty($preview['postable']) && !$alreadyPosted;
+if ($action === 'ask_post' && $postable && $canPost) {
+    $linkLine = !empty($preview['transfer_existing_line']) ? (int) $preview['transfer_existing_line']['line_id'] : 0;
+    $hidden = $linkLine > 0 ? array(array('type' => 'hidden', 'name' => 'link_line', 'value' => $linkLine)) : array();
+    print $form->formconfirm($pageUrl, $langs->trans('BankSyncPostConfirmTitle'), $langs->trans($linkLine > 0 ? 'BankSyncPostConfirmLinkQuestion' : 'BankSyncPostConfirmQuestion'), 'post', $hidden, 'yes', 1, 240, 600);
+}
 
-$backUrl = dol_buildpath('/banksync/reconcile.php', 1).'?mainmenu=bank&leftmenu=banksync_transactions&id='.$transactionId;
-if ($returnState !== '') $backUrl .= '&return_state='.rawurlencode($returnState);
-print '<div class="tabsAction"><a class="butAction" href="'.dol_escape_htmltag($backUrl).'">'.$langs->trans('Back').'</a></div>';
-print '<div class="info">'.$langs->trans('BankSyncPostingPreviewHelp').'</div><br>';
+$transaction = $matcher->fetchTransaction($transactionId);
+$card = new BankSyncTransactionCard($db, $transaction);
+$card->printHead('posting', $returnState);
+print '<div class="fichehalfleft"><table class="border tableforfield centpercent">';
+$card->printBankFields();
+print '</table></div><div class="fichehalfright"><table class="border tableforfield centpercent">';
+BankSyncTransactionCard::printField($langs->trans('BankSyncPostingPlannedOperation'), dol_escape_htmltag(banksyncPostingOperationLabel($langs, $preview['kind'])));
+if (!empty($preview['payment_code'])) BankSyncTransactionCard::printField($langs->trans('BankSyncPostingPaymentCode'), dol_escape_htmltag((string) $preview['payment_code']));
+if ((string) $preview['kind'] === BankSyncMatchManager::TARGET_BANK_FEE && trim((string) $preview['bank_fee_accountancy_code']) !== '') {
+    BankSyncTransactionCard::printField($langs->trans('BankSyncBankFeeAccountancyCode'), dol_escape_htmltag((string) $preview['bank_fee_accountancy_code']));
+}
+if (!$alreadyPosted) BankSyncTransactionCard::printField($langs->trans('Status'), $postable ? dolGetStatus($langs->trans('BankSyncPostingReady'), '', '', 'status4', 2) : dolGetStatus($langs->trans('BankSyncPostingBlocked'), '', '', 'status8', 2));
+print '</table></div></div><div class="clearboth"></div>';
+print dol_get_fiche_end();
+
+print '<div class="tabsAction">';
+if ($postable) print dolGetButtonAction($canPost ? '' : $langs->trans('BankSyncPostingNoPermission'), $langs->trans('BankSyncPostNow'), 'default', $pageUrl.'&action=ask_post&token='.newToken(), '', $canPost);
+print '</div>';
 
 if ($alreadyPosted) {
     $nativeUrl = banksyncNativeObjectUrl((string) $existingPosting->native_object_type, (int) $existingPosting->native_object_id);
     print '<div class="ok">'.$langs->trans('BankSyncPostingAlreadyPostedInfo').' ';
-    if ($nativeUrl !== '') print '<a href="'.dol_buildpath($nativeUrl, 1).'">'.$langs->trans('BankSyncPostingOpenNativeObject').' #'.((int) $existingPosting->native_object_id).'</a>';
-    elseif ((int) $existingPosting->native_object_id > 0) print '#'.((int) $existingPosting->native_object_id);
+    if ((int) $existingPosting->native_object_id > 0) print BankSyncTransactionCard::nativeLink($db, (string) $existingPosting->native_object_type, (int) $existingPosting->native_object_id, $nativeUrl);
     if ((int) $existingPosting->fk_bank > 0) print ' · '.$langs->trans('BankSyncPostingBankLine').' #'.((int) $existingPosting->fk_bank);
     print '</div><br>';
 
@@ -145,32 +167,13 @@ if ($alreadyPosted) {
         foreach ($preview['posting_items'] as $item) {
             $url = banksyncNativeObjectUrl((string) $item->native_object_type, (int) $item->native_object_id);
             print '<tr class="oddeven"><td>';
-            if ($url !== '') print '<a href="'.dol_buildpath($url, 1).'">'.dol_escape_htmltag((string) $item->native_object_type).' #'.((int) $item->native_object_id).'</a>';
-            else print dol_escape_htmltag((string) $item->native_object_type).' #'.((int) $item->native_object_id);
-            print '</td><td class="right">'.price($item->amount).' '.dol_escape_htmltag((string) $preview['currency']).'</td>';
+            print BankSyncTransactionCard::nativeLink($db, (string) $item->native_object_type, (int) $item->native_object_id, $url);
+            print '</td><td class="right">'.BankSyncTransactionCard::money($item->amount, $currency).'</td>';
             print '<td class="right">#'.((int) $item->fk_bank).'</td></tr>';
         }
         print '</table></div><br>';
     }
 }
-
-print '<table class="border centpercent">';
-print '<tr><td class="titlefield">'.$langs->trans('BankSyncBookingDate').'</td><td>'.dol_escape_htmltag(banksyncDateLabel((string) $preview['booking_date'])).'</td></tr>';
-print '<tr><td>'.$langs->trans('BankSyncBankEventType').'</td><td>'.dol_escape_htmltag($langs->trans('BankSyncEventType_'.(string) $transaction->bank_event_type)).'</td></tr>';
-print '<tr><td>'.$langs->trans('BankSyncCounterparty').'</td><td>'.dol_escape_htmltag((string) $preview['counterparty']).'</td></tr>';
-print '<tr><td>'.$langs->trans('BankSyncReference').'</td><td>'.dol_escape_htmltag((string) $preview['reference']).'</td></tr>';
-print '<tr><td>'.$langs->trans('BankSyncBankAmount').'</td><td><strong>'.price($preview['signed_bank_amount']).' '.dol_escape_htmltag((string) $preview['currency']).'</strong></td></tr>';
-print '<tr><td>'.$langs->trans('BankSyncDolibarrBankAccount').'</td><td>'.dol_escape_htmltag((string) $preview['bank_account_label']).'</td></tr>';
-print '<tr><td>'.$langs->trans('BankSyncPostingPlannedOperation').'</td><td><strong>'.dol_escape_htmltag(banksyncPostingOperationLabel($langs, $preview['kind'])).'</strong></td></tr>';
-if (!empty($preview['payment_code'])) print '<tr><td>'.$langs->trans('BankSyncPostingPaymentCode').'</td><td>'.dol_escape_htmltag((string) $preview['payment_code']).'</td></tr>';
-if ((string) $preview['kind'] === BankSyncMatchManager::TARGET_BANK_FEE && trim((string) $preview['bank_fee_accountancy_code']) !== '') {
-    print '<tr><td>'.$langs->trans('BankSyncBankFeeAccountancyCode').'</td><td>'.dol_escape_htmltag((string) $preview['bank_fee_accountancy_code']).'</td></tr>';
-}
-print '<tr><td>'.$langs->trans('Status').'</td><td>';
-if ($alreadyPosted) print '<span class="badge badge-status6">'.$langs->trans('BankSyncTransactionStatus_posted').'</span>';
-elseif (!empty($preview['postable'])) print '<span class="badge badge-status4">'.$langs->trans('BankSyncPostingReady').'</span>';
-else print '<span class="badge badge-status1">'.$langs->trans('BankSyncPostingBlocked').'</span>';
-print '</td></tr></table>';
 
 if (!empty($preview['errors'])) {
     $visibleErrors = array();
@@ -179,13 +182,13 @@ if (!empty($preview['errors'])) {
         $visibleErrors[] = $message;
     }
     if (!empty($visibleErrors)) {
-        print '<br>'.load_fiche_titre($langs->trans('Errors'), '', 'error').'<div class="error">';
+        print '<div class="error">';
         foreach ($visibleErrors as $message) print '<div>'.dol_escape_htmltag(banksyncPostingMessage($langs, $message)).'</div>';
         print '</div>';
     }
 }
 if (!empty($preview['warnings'])) {
-    print '<br>'.load_fiche_titre($langs->trans('Warnings'), '', 'warning').'<div class="warning">';
+    print '<div class="warning">';
     foreach (array_unique($preview['warnings']) as $message) print '<div>'.dol_escape_htmltag(banksyncPostingMessage($langs, $message)).'</div>';
     if (!empty($preview['transfer_existing_line'])) {
         $line = $preview['transfer_existing_line'];
@@ -194,7 +197,7 @@ if (!empty($preview['warnings'])) {
     print '</div>';
 }
 
-print '<br>'.load_fiche_titre($langs->trans('BankSyncPostingTarget'), '', 'payment');
+print load_fiche_titre($langs->trans('BankSyncPostingTarget'), '', '');
 print '<div class="div-table-responsive"><table class="noborder centpercent">';
 print '<tr class="liste_titre"><th>'.$langs->trans('BankSyncMatchTarget').'</th><th>'.$langs->trans('Ref').'</th><th>'.$langs->trans('Label').'</th><th class="right">'.$langs->trans('BankSyncAllocation').'</th><th class="right">'.$langs->trans('BankSyncPostingRemainingBefore').'</th><th class="right">'.$langs->trans('BankSyncPostingRemainingAfter').'</th></tr>';
 if (empty($preview['rows'])) {
@@ -205,39 +208,20 @@ if (empty($preview['rows'])) {
         $targetLabel = $langs->trans($targetKey);
         if ($targetLabel === $targetKey) $targetLabel = (string) $row['target_type'];
         print '<tr class="oddeven"><td>'.dol_escape_htmltag($targetLabel).'</td><td>';
-        if (!empty($row['url'])) print '<a href="'.dol_buildpath((string) $row['url'], 1).'">'.dol_escape_htmltag((string) $row['ref']).'</a>'; else print dol_escape_htmltag((string) $row['ref']);
+        print BankSyncTransactionCard::targetLink($db, (string) $row['target_type'], (int) $row['target_id'], (string) $row['ref'], (string) $row['url']);
         print '</td><td>'.dol_escape_htmltag((string) $row['label']).'</td>';
-        print '<td class="right nowrap">'.price($row['allocated_amount']).' '.dol_escape_htmltag((string) $preview['currency']).'</td>';
-        print '<td class="right nowrap">'.($row['remaining_before'] === null ? '—' : price($row['remaining_before']).' '.dol_escape_htmltag((string) $preview['currency'])).'</td>';
-        print '<td class="right nowrap">'.($row['remaining_after'] === null ? '—' : price($row['remaining_after']).' '.dol_escape_htmltag((string) $preview['currency'])).'</td></tr>';
+        print '<td class="right nowraponall amount">'.BankSyncTransactionCard::money($row['allocated_amount'], $currency).'</td>';
+        print '<td class="right nowraponall amount">'.($row['remaining_before'] === null ? '—' : BankSyncTransactionCard::money($row['remaining_before'], $currency)).'</td>';
+        print '<td class="right nowraponall amount">'.($row['remaining_after'] === null ? '—' : BankSyncTransactionCard::money($row['remaining_after'], $currency)).'</td></tr>';
     }
 }
 print '</table></div>';
 
 if (!empty($preview['rounding_adjustment'])) {
     $rounding = $preview['rounding_adjustment'];
-    print '<br><div class="info">'.$langs->trans($rounding['is_loss'] ? 'BankSyncPostingRoundingLoss' : 'BankSyncPostingRoundingGain', price($rounding['amount']).' '.(string) $preview['currency'], (string) $rounding['accountancy_code']).'</div>';
+    print BankSyncTransactionCard::info($langs->trans($rounding['is_loss'] ? 'BankSyncPostingRoundingLoss' : 'BankSyncPostingRoundingGain', price($rounding['amount']).' '.(string) $preview['currency'], (string) $rounding['accountancy_code']));
 } elseif (abs((float) $preview['rounding_difference']) > 0.00001) {
     print '<br><div class="warning">'.$langs->trans('BankSyncRoundingDifference').': <strong>'.price(abs((float) $preview['rounding_difference'])).' '.dol_escape_htmltag((string) $preview['currency']).'</strong></div>';
-}
-
-if ($action === 'ask_post' && !empty($preview['postable']) && !$alreadyPosted) {
-    if ($canPost) {
-        print '<br><div class="warning"><strong>'.$langs->trans('BankSyncPostConfirmTitle').'</strong><br>'.$langs->trans(!empty($preview['transfer_existing_line']) ? 'BankSyncPostConfirmLinkQuestion' : 'BankSyncPostConfirmQuestion').'</div>';
-        print '<div class="center"><form method="POST" action="'.dol_escape_htmltag($_SERVER['PHP_SELF']).'" class="inline-block">';
-        print '<input type="hidden" name="token" value="'.newToken().'">';
-        print '<input type="hidden" name="mainmenu" value="bank"><input type="hidden" name="leftmenu" value="banksync_transactions">';
-        print '<input type="hidden" name="id" value="'.$transactionId.'"><input type="hidden" name="action" value="post"><input type="hidden" name="confirm" value="yes">';
-        if (!empty($preview['transfer_existing_line'])) print '<input type="hidden" name="link_line" value="'.(int) $preview['transfer_existing_line']['line_id'].'">';
-        if ($returnState !== '') print '<input type="hidden" name="return_state" value="'.dol_escape_htmltag($returnState).'">';
-        print '<button type="submit" class="button button-save">'.$langs->trans('BankSyncPostConfirmButton').'</button></form> ';
-        print '<a class="button" href="'.dol_escape_htmltag(banksyncPostingSelfUrl($transactionId, $returnState)).'">'.$langs->trans('Cancel').'</a></div>';
-    } else print '<br><div class="warning">'.$langs->trans('BankSyncPostingNoPermission').'</div>';
-} elseif (!empty($preview['postable']) && !$alreadyPosted) {
-    print '<br><div class="center">';
-    if ($canPost) print '<a class="butAction" href="'.dol_escape_htmltag(banksyncPostingSelfUrl($transactionId, $returnState, 'action=ask_post')).'">'.$langs->trans('BankSyncPostNow').'</a>';
-    else print '<span class="opacitymedium">'.$langs->trans('BankSyncPostingNoPermission').'</span>';
-    print '</div>';
 }
 
 print '<br><div class="opacitymedium">'.$langs->trans('BankSyncPostingPreviewOnly').'</div>';

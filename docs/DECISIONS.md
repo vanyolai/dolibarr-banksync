@@ -54,7 +54,7 @@ Notes:
   - workflow: suggested / confirmed / rejected / posted
 - Manual reconciliation is always available even when the automatic matcher produces no candidate.
 - Card transactions require merchant-aware matching because provider merchant text often differs from the legal Dolibarr partner name and card rows do not expose a usable partner IBAN.
-- Payment gateways put their own prefix before the merchant (`SIMPLEP*powerbizt`, `SIMPLEP*RIEL.HU`). The prefix and a web-address ending are dropped, and the rest is compared with the partner name from the start of any word, because the merchant text is often cut off.
+- Payment gateways put their own prefix before the merchant (`SIMPLEP*powerbizt`, `SIMPLEP*RIEL.HU`). `Mol*` is the payment provider Mollie, not the oil company MOL, and a bare order number after it names no merchant. The prefix and a web-address ending are dropped, and the rest is compared with the partner name from the start of any word, because the merchant text is often cut off.
 - A card merchant that starts with the partner's first word (`SIMPLEP*anrodiszlec` and ANRO Épületdíszítés) counts as a similar name: it raises the score, but never confirms a match by itself. A separate first word may be three letters long (`MOL 25055 sz. toltoall`). Shorter words and everyday ones such as `auto` or `magyar` do not count.
 - Earlier decisions identify a partner whose bank name differs from its company name (`VASUDVAR` and ZM-ÉP Kft.). The evidence is the confirmed and posted invoice matches of the same counterparty name, or of the same account for transfers.
   - Shops of a chain differ only in their number, so for cards the name before the first number counts as well (`MOL 25055 …` and `MOL 31002 …`). Where the shops belong to different companies, this only raises the score.
@@ -62,10 +62,14 @@ Notes:
   - Two or more matches, all with the same partner, count as a partner-name match, so the auto-confirm rules above apply with all their other conditions.
   - A match that was confirmed automatically on such evidence is marked `auto-confirm:learned:` and never serves as evidence itself, so one mistake cannot confirm the next. Rejecting a match takes its evidence away.
   - Nothing extra is stored; the evidence is read from the matches each time.
+- Some counterparties collect for several companies (couriers with cash on delivery, marketplaces, payment providers). They are recognised by rule, never by a name in the code: the name is listed in the setup (`BANKSYNC_COLLECTOR_NAMES`), or people have already confirmed its payments for more than one partner.
+  - The name of a collector says nothing about the invoice, so its earlier matches do not count. The only open invoice with the same amount and a close date becomes a strong suggestion (85%). It is never confirmed automatically.
+  - An invoice of the collector itself still counts by its name, but another invoice with the same amount stops the automatic confirmation.
 - A transfer to a clearly identified partner gets a higher score when exactly one of the partner's open invoices has that amount. The score alone never confirms it; the auto-confirm rules above decide.
 - Bank account numbers are compared in one canonical form: the 16-digit, 24-digit and IBAN spellings of a Hungarian account are the same account.
 - A configured tax/VAT destination account only identifies the domain. A candidate still needs an unpaid native contribution or VAT declaration; when none exists, the reconciliation page says so.
 - For card transactions, a strong normalized merchant-name <-> partner-name match is sufficient to surface open supplier invoices as candidates even when amount/reference/date evidence is weak. Such candidates remain advisory and must still be confirmed manually unless they independently satisfy the strict invoice auto-confirm rules above.
+- The BinX statement does not mark purchases in a foreign currency. A card amount in HUF with a fraction most likely comes from a conversion, so the review page points out that the invoice is probably foreign and has to be recorded by hand, because the NAV download does not contain it.
 - Card candidate ranking should use amount proximity and date proximity to rank multiple open invoices from the same merchant, but weak amount/date evidence must not suppress an otherwise clear merchant relationship.
 - Salary matching uses the salary period (`salary.datesp` / `salary.dateep`) as its primary temporal evidence. `salary.datep` is the payment date and may be empty before the salary is paid, so it must not be the field that excludes an otherwise valid unpaid salary candidate.
 - For salary candidates, employee-name match, payroll wording in bank text (for example `munkabér`, `salary`, `payroll`), amount proximity and closeness to the salary-period end are independent advisory signals.
@@ -121,13 +125,15 @@ Notes:
 - Posting is idempotent. `llx_banksync_posting` has a unique `(entity, fk_transaction)` boundary and stores the resulting native object type/id plus native bank-line id. A transaction cannot be posted twice.
 - Native core writes and the BankSync posting audit/status updates are wrapped in one outer DoliDB transaction; Dolibarr's nested transaction depth keeps domain-object transactions inside that atomic boundary.
 - The first posting milestone supports company-currency transactions only. Foreign-currency posting remains blocked until an explicit exchange-rate workflow is implemented.
-- Initial invoice posting supports one native target type and one third party per bank transaction. Mixed target types or multiple third parties are blocked until a deliberate native workflow exists.
+- Invoice posting supports one native target type per bank transaction. Mixed target types are blocked until a deliberate native workflow exists.
+- Invoices of several partners in one bank transaction become one native payment with its own bank line per partner, because Dolibarr's bank journal finds the partner account only for a bank line with a single partner. The bank lines together give the bank amount.
 - An invoice and its credit note are posted as one native payment with a negative line for the credit note, as Dolibarr's own payment screen does. Dolibarr then closes both documents.
 - If the Accounting module is enabled, bank-fee posting requires an explicit `BANKSYNC_BANK_FEE_ACCOUNTANCY_CODE`. The value must be agreed with the accountant; BankSync must not invent an accounting account.
 
 ## UX principles
 
 - Dates are shown with `dol_print_date`, so they follow the translation keys (`FormatDateShort`) and their overrides. No date format is hard-coded.
+- The review and posting pages are ordinary Dolibarr cards: tabs, `dol_banner_tab` with the link back to the list and the previous/next arrows, two columns of `tableforfield`, buttons through `dolGetButtonAction`, questions through `formconfirm`, and documents through their own `getNomUrl`.
 - `100%` candidates are visually highlighted as **Certain match**. Only candidates satisfying the auto-confirm policy above are automatically confirmed; all other `100%` candidates remain suggestions.
 - Lower-confidence candidates are visually distinguished as Strong / Possible / Weak.
 - Manual matches are shown as **Manual**, not as `0%` confidence.

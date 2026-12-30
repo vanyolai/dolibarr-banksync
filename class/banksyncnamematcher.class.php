@@ -6,8 +6,8 @@
  */
 class BankSyncNameMatcher
 {
-    /** Payment gateways that put "GATEWAY*merchant" into the counterparty name. */
-    const GATEWAY_PREFIX = '/^\s*(?:simplep(?:ay)?|barion|paypal|sumup|zettle|izettle)\s*\*\s*/i';
+    /** Payment gateways that put "GATEWAY*merchant" into the counterparty name. "Mol*" is Mollie, not the MOL oil company. */
+    const GATEWAY_PREFIX = '/^\s*(?:simplep(?:ay)?|mol(?:lie)?|barion|paypal|sumup|zettle|izettle)\s*\*\s*/i';
 
     /** @return int 0 = no match, 1 = similar, 2 = strong match */
     public static function strength($bankName, $targetName, $isCard = false)
@@ -35,6 +35,8 @@ class BankSyncNameMatcher
     public static function merchantName($bankName)
     {
         $name = trim((string) preg_replace(self::GATEWAY_PREFIX, '', (string) $bankName));
+        // "Mol*OrderNr 3387037" names no merchant at all.
+        if (preg_match('/^(?:order|rendel[eé]s)[a-z.: #-]*[0-9][0-9 -]*$/iu', $name)) return '';
         // Only a bare web address loses its ending; "tarhely.eu" may be the company name itself,
         // which still starts with the shortened form.
         if (preg_match('/^(?:www\.)?([a-z0-9][a-z0-9-]*)\.(?:hu|eu|com|net|org|shop|store)$/i', $name, $m)) return $m[1];
@@ -45,6 +47,17 @@ class BankSyncNameMatcher
     public static function chainName($merchant)
     {
         return preg_match('/^([a-z][a-z ]*?) [a-z]*[0-9]/', self::normalizeText($merchant), $m) ? trim($m[1]) : '';
+    }
+
+    /** The name starts with one of the listed names, one per line: "Express One" covers "Express One - Softpos". */
+    public static function startsWithAnyName($name, $list)
+    {
+        $name = self::normalizeCompanyName($name).' ';
+        foreach (preg_split('/[\r\n;]+/', (string) $list) as $entry) {
+            $entry = self::normalizeCompanyName($entry);
+            if (strlen($entry) >= 3 && strpos($name, $entry.' ') === 0) return true;
+        }
+        return false;
     }
 
     /**
