@@ -162,3 +162,10 @@ function banksyncPostingResultMessages($langs, array $result)
     if ($more > 0) $lines = array_merge(array_slice($lines, 0, 10), array($langs->trans('BankSyncBulkMore', $more)));
     setEventMessages($langs->trans('BankSyncBulkNotPosted', count($result['skipped'])), $lines, 'warnings');
 }
+
+/** Name of the bank behind a stored provider key: a bank's files and its API share one key. */
+function banksyncProviderLabel($key)
+{
+    $labels = array('binx_csv' => 'BinX', 'wise_csv' => 'Wise');
+    return isset($labels[$key]) ? $labels[$key] : (string) $key;
+}
