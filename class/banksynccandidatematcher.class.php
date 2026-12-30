@@ -137,12 +137,21 @@ class BankSyncCandidateMatcher
         // Strict invoice auto-confirm stays intentionally narrow.
         if (!$hasConfirmedOrPosted) {
             $autoConfirmCandidate = null;
-            foreach ($deduped as $candidate) {
+            foreach ($deduped as $index => $candidate) {
                 $key = (string) $candidate['target_type'].':'.(int) $candidate['target_id'];
                 if (isset($preservedDecisions[$key]) && $preservedDecisions[$key] === 'rejected') continue;
-                $isUniqueMatch = $this->isUnambiguousPaymentCandidate($transaction, $candidate, $candidates, $preservedDecisions);
-                if (!$isUniqueMatch && !$this->isAutoConfirmableInvoiceCandidate($candidate)) continue;
-                if ($this->isConfirmedElsewhere((int) $transactionId, $candidate)) continue;
+                $isPaymentMatch = $this->isPaymentCandidate($transaction, $candidate);
+                $isReferenceMatch = $this->isAutoConfirmableInvoiceCandidate($candidate);
+                if (!$isPaymentMatch && !$isReferenceMatch) continue;
+                $blocker = $this->findConfirmedElsewhere((int) $transactionId, $candidate);
+                $ambiguity = $isPaymentMatch ? $this->findAmbiguity($transaction, $candidate, $candidates, $preservedDecisions) : null;
+                if ($blocker === null && !$isReferenceMatch) $blocker = $ambiguity;
+                if ($blocker !== null) {
+                    // Shown on the review page, so that a held back 100% match explains itself.
+                    $deduped[$index]['auto_blocker'] = $blocker;
+                    continue;
+                }
+                $isUniqueMatch = $isPaymentMatch && $ambiguity === null;
                 $candidate['auto_method'] = $isUniqueMatch ? 'auto-confirm:unique-partner+exact-amount+date'
                     : (in_array('amount', $candidate['reason_codes'], true) ? 'auto-confirm:exact-amount+reference+identity' : 'auto-confirm:rounded-amount+reference+identity');
                 if ($autoConfirmCandidate !== null) {
@@ -235,33 +244,41 @@ class BankSyncCandidateMatcher
      * pro forma). The partner, the exact amount and a close date still identify a supplier
      * invoice, provided no second invoice or second payment fits as well.
      */
-    private function isUnambiguousPaymentCandidate($transaction, array $candidate, array $allCandidates, array $decisions)
+    private function isPaymentCandidate($transaction, array $candidate)
     {
         if (!in_array((string) $transaction->bank_event_type, array('card', 'transfer'), true)) return false;
         if ((string) $candidate['target_type'] !== BankSyncMatchManager::TARGET_SUPPLIER_INVOICE) return false;
-        if (array_diff(array('amount', 'partner', 'date'), $candidate['reason_codes'])) return false;
+        return !array_diff(array('amount', 'partner', 'date'), $candidate['reason_codes']);
+    }
 
+    /**
+     * What else fits besides this candidate.
+     *
+     * @return array{code:string,transaction_id:int}|null Null when nothing does
+     */
+    private function findAmbiguity($transaction, array $candidate, array $allCandidates, array $decisions)
+    {
         foreach ($allCandidates as $other) {
             $key = (string) $other['target_type'].':'.(int) $other['target_id'];
             if ($key === (string) $candidate['target_type'].':'.(int) $candidate['target_id']) continue;
             if (isset($decisions[$key]) && $decisions[$key] === 'rejected') continue;
-            if (!array_diff(array('amount', 'partner'), $other['reason_codes']) || in_array('reference', $other['reason_codes'], true)) return false;
+            if (!array_diff(array('amount', 'partner'), $other['reason_codes']) || in_array('reference', $other['reason_codes'], true)) return array('code' => 'other_invoice', 'transaction_id' => 0);
         }
 
-        if ($this->namesAnotherInvoice($transaction, $candidate)) return false;
+        if ($this->namesAnotherInvoice($transaction, $candidate)) return array('code' => 'other_reference', 'transaction_id' => 0);
 
         $date = substr((string) $candidate['date'], 0, 10);
-        $sql = 'SELECT COUNT(*) AS nb FROM '.$this->db->prefix().'banksync_transaction';
+        $sql = 'SELECT rowid FROM '.$this->db->prefix().'banksync_transaction';
         $sql .= ' WHERE entity = '.$this->entity.' AND rowid <> '.((int) $transaction->rowid);
         $sql .= " AND bank_event_type = '".$this->db->escape((string) $transaction->bank_event_type)."' AND status = 'new'";
         $sql .= " AND counterparty_name = '".$this->db->escape((string) $transaction->counterparty_name)."'";
         $sql .= ' AND ABS(amount - ('.((float) $transaction->amount).')) <= 0.5';
-        $sql .= $this->dateFilter('booking_date', $date, 14, 14);
+        $sql .= $this->dateFilter('booking_date', $date, 14, 14).' ORDER BY booking_date, rowid LIMIT 1';
         $resql = $this->db->query($sql);
         if (!$resql) throw new RuntimeException($this->db->lasterror());
         $obj = $this->db->fetch_object($resql);
         $this->db->free($resql);
-        return (int) $obj->nb === 0;
+        return $obj ? array('code' => 'other_payment', 'transaction_id' => (int) $obj->rowid) : null;
     }
 
     /** The bank reference holds the number of a different invoice of this supplier, paid or not. */
@@ -280,18 +297,22 @@ class BankSyncCandidateMatcher
         return $found;
     }
 
-    /** An invoice already confirmed for another, not yet posted payment is not free to take. */
-    private function isConfirmedElsewhere($transactionId, array $candidate)
+    /**
+     * An invoice already confirmed for another, not yet posted payment is not free to take.
+     *
+     * @return array{code:string,transaction_id:int}|null
+     */
+    private function findConfirmedElsewhere($transactionId, array $candidate)
     {
-        $sql = 'SELECT rowid FROM '.$this->db->prefix().'banksync_match';
+        $sql = 'SELECT fk_transaction FROM '.$this->db->prefix().'banksync_match';
         $sql .= ' WHERE entity = '.$this->entity.' AND fk_transaction <> '.((int) $transactionId);
         $sql .= " AND target_type = '".$this->db->escape((string) $candidate['target_type'])."'";
         $sql .= ' AND target_id = '.((int) $candidate['target_id'])." AND status = 'confirmed' LIMIT 1";
         $resql = $this->db->query($sql);
         if (!$resql) throw new RuntimeException($this->db->lasterror());
-        $found = $this->db->num_rows($resql) > 0;
+        $obj = $this->db->fetch_object($resql);
         $this->db->free($resql);
-        return $found;
+        return $obj ? array('code' => 'confirmed_elsewhere', 'transaction_id' => (int) $obj->fk_transaction) : null;
     }
 
     private function isAutoConfirmableInvoiceCandidate(array $candidate)

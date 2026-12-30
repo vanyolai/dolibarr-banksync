@@ -248,6 +248,13 @@ else {
             }
         }
         print '</td></tr>';
+        if ($status === 'suggested' && !empty($candidate['auto_blocker'])) {
+            // Full-width line below the candidate: the reason column is too narrow for a sentence.
+            $blockingId = (int) $candidate['auto_blocker']['transaction_id'];
+            print '<tr class="oddeven"><td colspan="10"><span class="warning">'.img_warning().' '.$langs->trans('BankSyncAutoBlocker_'.$candidate['auto_blocker']['code']).'</span>';
+            if ($blockingId > 0) print ' <a href="'.dol_escape_htmltag($_SERVER['PHP_SELF'].'?mainmenu=bank&leftmenu=banksync_transactions&id='.$blockingId).'">'.$langs->trans('BankSyncAutoBlockerOpenOther').'</a>';
+            print '</td></tr>';
+        }
     }
     print '</table></div>';
 }
