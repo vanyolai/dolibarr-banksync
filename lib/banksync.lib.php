@@ -42,3 +42,62 @@ function banksyncAdminPrepareHead()
 
     return $head;
 }
+
+function banksyncAllowedEventTypes()
+{
+    return array('transfer', 'card', 'direct_debit', 'bank_fee', 'cash', 'conversion', 'internal_transfer', 'refund', 'other');
+}
+
+function banksyncAllowedStatuses()
+{
+    return array('new', 'partially_matched', 'matched', 'posted', 'ignored', 'error');
+}
+
+/** Everything that makes up the state of the transaction list, apart from the page number. */
+function banksyncFilterKeys()
+{
+    return array('filter_date_from', 'filter_date_to', 'filter_event_type', 'filter_code', 'filter_counterparty', 'filter_reference', 'filter_direction', 'filter_status', 'sortfield', 'sortorder', 'limit');
+}
+
+function banksyncNormalizeReturnFilters($filters)
+{
+    $clean = array();
+    if (!is_array($filters)) return $clean;
+    foreach (banksyncFilterKeys() as $key) {
+        if (!isset($filters[$key])) continue;
+        $value = trim((string) $filters[$key]);
+        if ($value === '') continue;
+        if (($key === 'filter_date_from' || $key === 'filter_date_to') && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $value)) continue;
+        if ($key === 'filter_event_type' && !in_array($value, banksyncAllowedEventTypes(), true)) continue;
+        if ($key === 'filter_status' && !in_array($value, banksyncAllowedStatuses(), true)) continue;
+        if ($key === 'filter_direction' && !in_array($value, array('debit', 'credit'), true)) continue;
+        if ($key === 'sortfield' && !in_array($value, banksyncSortFields(), true)) continue;
+        if ($key === 'sortorder' && !in_array($value, array('ASC', 'DESC'), true)) continue;
+        if ($key === 'limit' && (int) $value <= 0) continue;
+        $clean[$key] = substr($value, 0, 120);
+    }
+    return $clean;
+}
+
+function banksyncListUrl($page, array $filters)
+{
+    $params = array('mainmenu' => 'bank', 'leftmenu' => 'banksync_transactions');
+    if ((int) $page > 0) $params['page'] = (int) $page;
+    foreach (banksyncNormalizeReturnFilters($filters) as $key => $value) $params[$key] = $value;
+    return dol_buildpath('/banksync/transactions.php', 1).'?'.http_build_query($params);
+}
+
+function banksyncEncodeReturnState($page, $row, array $filters)
+{
+    $payload = json_encode(array(
+        'page' => max(0, (int) $page),
+        'row' => max(0, (int) $row),
+        'filters' => banksyncNormalizeReturnFilters($filters),
+    ));
+    return rtrim(strtr(base64_encode($payload), '+/', '-_'), '=');
+}
+
+function banksyncSortFields()
+{
+    return array('t.booking_date', 't.bank_event_type', 't.transaction_code', 't.counterparty_name', 't.reference', 'ba.label', 't.amount', 't.status');
+}

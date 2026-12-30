@@ -121,7 +121,7 @@ Notes:
 - Reconciliation is a sequential review workflow. Opening **Find candidates / Review**, performing actions on the reconciliation page, and then using **Back to list** must restore the transaction list page and the exact transaction row the user came from instead of returning to the top of the list.
 - The restored transaction-list state must include active filters as well as pagination and row position.
 - Batch candidate scanning must preserve the current transaction-list page and active filters.
-- Transaction lists should provide numbered pagination rather than only previous/next navigation.
-- Transaction-list filtering should cover at least booking-date range, bank-event type, transaction code, counterparty, bank reference and reconciliation status.
+- The transaction list uses Dolibarr's own list layout (`print_barre_liste`, filters in the column headers, sortable titles), not a custom one.
+- Transaction-list filtering should cover at least booking-date range, bank-event type, transaction code, counterparty, bank reference, direction (all expenses / all income) and reconciliation status.
 - Posting preview is available for reconciled (`matched`) transactions and remains a separate step from reconciliation state.
 - After posting, the preview remains an audit view and links to the created native Dolibarr object; the posting action is no longer offered.

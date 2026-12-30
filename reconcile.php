@@ -37,29 +37,13 @@ function banksyncReconcileUrl($transactionId, $returnState = '')
 
 function banksyncReturnToListUrl($returnState)
 {
-    $fallback = dol_buildpath('/banksync/transactions.php', 1).'?mainmenu=bank&leftmenu=banksync_transactions';
-    $returnState = trim((string) $returnState);
-    if ($returnState === '') return $fallback;
-    $encoded = strtr($returnState, '-_', '+/');
-    $padding = strlen($encoded) % 4;
-    if ($padding) $encoded .= str_repeat('=', 4 - $padding);
-    $decoded = base64_decode($encoded, true);
-    $state = $decoded !== false ? json_decode($decoded, true) : null;
-    if (!is_array($state)) return $fallback;
-    $params = array('mainmenu' => 'bank', 'leftmenu' => 'banksync_transactions');
-    if (!empty($state['page'])) $params['page'] = max(0, (int) $state['page']);
-    $allowedFilters = array('filter_date_from', 'filter_date_to', 'filter_event_type', 'filter_code', 'filter_counterparty', 'filter_reference', 'filter_status');
-    if (!empty($state['filters']) && is_array($state['filters'])) {
-        foreach ($allowedFilters as $key) {
-            if (!isset($state['filters'][$key])) continue;
-            $value = trim((string) $state['filters'][$key]);
-            if ($value !== '') $params[$key] = substr($value, 0, 120);
-        }
-    }
-    $url = dol_buildpath('/banksync/transactions.php', 1).'?'.http_build_query($params);
+    $encoded = strtr(trim((string) $returnState), '-_', '+/');
+    $decoded = base64_decode($encoded.str_repeat('=', (4 - strlen($encoded) % 4) % 4), true);
+    $state = $decoded ? json_decode($decoded, true) : null;
+    if (!is_array($state)) return banksyncListUrl(0, array());
+    $url = banksyncListUrl(isset($state['page']) ? max(0, (int) $state['page']) : 0, isset($state['filters']) && is_array($state['filters']) ? $state['filters'] : array());
     $row = isset($state['row']) ? max(0, (int) $state['row']) : 0;
-    if ($row > 0) $url .= '#banksync-tx-'.$row;
-    return $url;
+    return $row > 0 ? $url.'#banksync-tx-'.$row : $url;
 }
 
 function banksyncCompactDecimalInput($value)
