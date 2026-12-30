@@ -19,11 +19,13 @@ if (!$res) {
 }
 
 require_once DOL_DOCUMENT_ROOT.'/core/lib/files.lib.php';
+require_once DOL_DOCUMENT_ROOT.'/core/class/html.form.class.php';
 require_once __DIR__.'/lib/banksync.lib.php';
 require_once __DIR__.'/class/banksyncschema.class.php';
 require_once __DIR__.'/class/provider/binxcsvprovider.class.php';
 require_once __DIR__.'/class/provider/wisecsvprovider.class.php';
 require_once __DIR__.'/class/banksyncimporter.class.php';
+require_once __DIR__.'/class/banksyncwisesync.class.php';
 
 $langs->load('banksync@banksync');
 
@@ -125,6 +127,23 @@ if ($action === 'import') {
     }
 }
 
+if ($action === 'wisesync') {
+    $since = dol_mktime(0, 0, 0, GETPOSTINT('sincemonth'), GETPOSTINT('sinceday'), GETPOSTINT('sinceyear'));
+    if (!$since) {
+        setEventMessages($langs->trans('ErrorFieldRequired', $langs->transnoentitiesnoconv('BankSyncWiseSince')), null, 'errors');
+    } else {
+        try {
+            $sync = new BankSyncWiseSync($db);
+            $messages = BankSyncWiseSync::messages($langs, $sync->run($since, $user));
+            setEventMessages(dol_escape_htmltag(array_shift($messages)), null, 'mesgs');
+            if ($messages) setEventMessages('', array_map('dol_escape_htmltag', $messages), 'warnings');
+        } catch (Throwable $e) {
+            dol_syslog('BankSync Wise synchronization failed: '.$e->getMessage(), LOG_ERR);
+            setEventMessages(dol_escape_htmltag(BankSyncWiseSync::errorMessage($langs, $e)), null, 'errors');
+        }
+    }
+}
+
 llxHeader('', $langs->trans('BankSyncImport'));
 print load_fiche_titre($langs->trans('BankSyncImport'), '', 'upload');
 
@@ -150,6 +169,24 @@ print '<div class="center">';
 print '<input type="submit" class="button button-save" value="'.$langs->trans('BankSyncImportToStaging').'">';
 print '</div>';
 print '</form>';
+
+if (BankSyncWiseSync::isConfigured()) {
+    $form = new Form($db);
+    print '<br>';
+    print load_fiche_titre($langs->trans('BankSyncWiseSync'), '', 'bank');
+    print '<div class="opacitymedium">'.$langs->trans('BankSyncWiseSyncHelp').'</div><br>';
+    print '<form method="POST" action="'.dol_escape_htmltag($_SERVER['PHP_SELF']).'?mainmenu=bank&leftmenu=banksync_import">';
+    print '<input type="hidden" name="token" value="'.newToken().'">';
+    print '<input type="hidden" name="action" value="wisesync">';
+    print '<table class="border centpercent">';
+    print '<tr><td class="titlefieldcreate">'.$langs->trans('BankSyncWiseProfile').'</td><td>'.dol_escape_htmltag(getDolGlobalString('BANKSYNC_WISE_PROFILE_NAME')).'</td></tr>';
+    $lastSync = getDolGlobalInt('BANKSYNC_WISE_LAST_SYNC');
+    print '<tr><td>'.$langs->trans('BankSyncWiseLastSync').'</td><td>'.($lastSync > 0 ? dol_print_date($lastSync, 'dayhour', 'tzuserrel') : $langs->trans('Never')).'</td></tr>';
+    print '<tr><td class="fieldrequired">'.$langs->trans('BankSyncWiseSince').'</td><td>'.$form->selectDate(BankSyncWiseSync::defaultSince(), 'since', 0, 0, 0, '', 1, 0).'</td></tr>';
+    print '</table>';
+    print '<div class="center"><input type="submit" class="button" value="'.$langs->trans('BankSyncWiseSyncNow').'"></div>';
+    print '</form>';
+}
 
 foreach ($imports as $import) {
     $statement = $import['statement'];

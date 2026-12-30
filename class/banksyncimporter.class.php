@@ -5,6 +5,7 @@ require_once __DIR__.'/bankstatement.class.php';
 require_once __DIR__.'/banktransaction.class.php';
 require_once __DIR__.'/banksyncaccountmanager.class.php';
 require_once __DIR__.'/banksynctransactionclassifier.class.php';
+require_once __DIR__.'/provider/wisecsvprovider.class.php';
 
 /**
  * Persists normalized statements into BankSync staging tables.
@@ -75,7 +76,7 @@ class BankSyncImporter
             $skipped = 0;
 
             foreach ($statement->transactions as $transaction) {
-                if ($this->entryExists($transaction)) {
+                if ($this->entryExists($transaction) || $this->feeAlreadyIncluded($transaction)) {
                     $skipped++;
                     continue;
                 }
@@ -260,6 +261,25 @@ class BankSyncImporter
         $exists = (bool) $this->db->fetch_object($resql);
         $this->db->free($resql);
         return $exists;
+    }
+
+    /** A fee whose payment came over the Wise API is part of that payment's amount already. */
+    private function feeAlreadyIncluded($transaction)
+    {
+        if ($transaction->provider !== WiseCsvProvider::PROVIDER_KEY || $transaction->transactionCode !== WiseCsvProvider::CODE_FEE) return false;
+        $sql = 'SELECT raw_data FROM '.$this->db->prefix().'banksync_transaction';
+        $sql .= ' WHERE entity = '.$this->entity;
+        $sql .= " AND provider = '".$this->db->escape($transaction->provider)."'";
+        $sql .= " AND external_transaction_id = '".$this->db->escape($transaction->externalTransactionId)."'";
+        $resql = $this->db->query($sql);
+        if (!$resql) throw new RuntimeException($this->db->lasterror());
+        $included = false;
+        while ($obj = $this->db->fetch_object($resql)) {
+            $raw = json_decode((string) $obj->raw_data, true);
+            if (!empty($raw[WiseCsvProvider::RAW_FEE_INCLUDED])) $included = true;
+        }
+        $this->db->free($resql);
+        return $included;
     }
 
     private function insertTransaction($importId, $sourceAccountId, $transaction)
