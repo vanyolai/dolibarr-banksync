@@ -27,6 +27,8 @@ class BankSyncCandidateMatcher
     private $postingManager;
     /** @var int[] */
     private $scannedIds = array();
+    /** @var int */
+    private $unscanned = 0;
     /** @var BankSyncTaxAccountManager */
     private $taxAccountManager;
     /** @var BankSyncVatAccountManager */
@@ -36,6 +38,8 @@ class BankSyncCandidateMatcher
 
     /** Days between the two statements of one transfer between own accounts. */
     const TRANSFER_DAYS = 3;
+    /** Transactions one candidate search works through. */
+    const SCAN_LIMIT = 1000;
 
     /** Reason codes that identify the partner beyond doubt. */
     const PARTNER_PROOFS = array('partner', 'partner_history');
@@ -545,13 +549,20 @@ class BankSyncCandidateMatcher
     }
 
     /** @return int Number of transactions scanned */
-    public function refreshOpenTransactions($userId, $limit = 1000)
+    /**
+     * Looks for candidates of the open transactions, the newest first.
+     *
+     * @param string $join  Further joins on t, for the condition
+     * @param string $where Further condition, from trusted code
+     */
+    public function refreshOpenTransactions($userId, $limit = self::SCAN_LIMIT, $join = '', $where = '')
     {
         // First, as it reopens transactions that count as reconciled.
         $this->postingManager->releaseDeletedPostings($userId);
         $this->matchManager->releaseDeletedTargets($userId);
-        $sql = 'SELECT t.rowid FROM '.$this->db->prefix().'banksync_transaction AS t';
+        $sql = 'SELECT t.rowid FROM '.$this->db->prefix().'banksync_transaction AS t'.$join;
         $sql .= ' WHERE t.entity = '.$this->entity;
+        if ($where !== '') $sql .= ' AND ('.$where.')';
         $sql .= ' AND t.fk_bank IS NULL';
         $sql .= " AND COALESCE(t.bank_event_type, '') <> 'bank_fee'";
         $sql .= " AND t.status NOT IN ('posted', 'ignored')";
@@ -559,15 +570,22 @@ class BankSyncCandidateMatcher
         $sql .= ' WHERE m.entity = t.entity AND m.fk_transaction = t.rowid';
         $sql .= " AND m.status IN ('confirmed', 'posted'))";
         $sql .= ' ORDER BY t.booking_date DESC, t.rowid DESC';
-        $sql .= $this->db->plimit(max(1, (int) $limit), 0);
         $resql = $this->db->query($sql);
         if (!$resql) throw new RuntimeException($this->db->lasterror());
         $ids = array();
         while ($obj = $this->db->fetch_object($resql)) $ids[] = (int) $obj->rowid;
         $this->db->free($resql);
+        $this->unscanned = max(0, count($ids) - max(1, (int) $limit));
+        $ids = array_slice($ids, 0, max(1, (int) $limit));
         foreach ($ids as $id) $this->refreshSuggestions($id, $userId);
         $this->scannedIds = $ids;
         return count($ids);
+    }
+
+    /** Open transactions that the last scan left out because of its limit. */
+    public function unscanned()
+    {
+        return $this->unscanned;
     }
 
     /** @return int[] Transactions that the last scan found open and reconciled fully by itself */

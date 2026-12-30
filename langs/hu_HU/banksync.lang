@@ -121,6 +121,7 @@ BankSyncScanCandidates=Egyeztetési jelöltek keresése
 BankSyncFindCandidates=Jelöltek keresése
 BankSyncRefreshCandidates=Jelöltek újrakeresése
 BankSyncTransactionsScanned=%s tranzakcióhoz lefutott a jelöltkeresés.
+BankSyncTransactionsNotScanned=További %s nyitott tranzakció kimaradt, mert egy keresés csak a legújabbakat nézi végig. A régebbiekhez szűrd a listát, például dátumra: a keresés azokkal dolgozik, amelyeket a szűrők mutatnak.
 BankSyncCandidateSearchFailed=A jelöltkeresés sikertelen: %s
 BankSyncLikelyForeignPurchase=Valószínűleg devizás vásárlás: a kártyás összeg filléres, tehát a bank átváltotta. A külföldi eladó számlája nem töltődik le a NAV-ból, ezért kézzel kell rögzíteni szállítói számlaként.
 BankSyncCollectorHint=Ez a partner több cég nevében szed be pénzt, például futárként. A fizetés bármelyik cég számlájához tartozhat, és a kézi kereséssel több cég számlájára is szétosztható.
