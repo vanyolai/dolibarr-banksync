@@ -79,7 +79,8 @@ Notes:
 - **Ready for posting is not a transaction status.** It is only a posting-preview result indicating that the already reconciled transaction currently satisfies the native posting preconditions.
 - A candidate may be confirmed with a manually adjusted allocation amount.
 - Multiple invoices can be confirmed progressively until the full bank amount is allocated.
-- Credit notes will later be represented as signed settlement components rather than being forced into a fake negative bank payment.
+- A credit note is a settlement component with a negative allocation: invoice + credit note = bank amount. It is offered for payments in the usual direction only (outgoing to a supplier, incoming from a customer); its refund is not handled yet.
+- When the bank reference names two or more open documents of one partner and their balances add up to the bank amount, each is allocated in full. They are confirmed together, provided the partner is identified by name or bank account and no other payment uses any of them.
 
 ## Rounding tolerance
 
@@ -110,7 +111,7 @@ Notes:
 - Native core writes and the BankSync posting audit/status updates are wrapped in one outer DoliDB transaction; Dolibarr's nested transaction depth keeps domain-object transactions inside that atomic boundary.
 - The first posting milestone supports company-currency transactions only. Foreign-currency posting remains blocked until an explicit exchange-rate workflow is implemented.
 - Initial invoice posting supports one native target type and one third party per bank transaction. Mixed target types or multiple third parties are blocked until a deliberate native workflow exists.
-- Credit-note posting is blocked until signed settlement components are implemented explicitly.
+- An invoice and its credit note are posted as one native payment with a negative line for the credit note, as Dolibarr's own payment screen does. Dolibarr then closes both documents.
 - If the Accounting module is enabled, bank-fee posting requires an explicit `BANKSYNC_BANK_FEE_ACCOUNTANCY_CODE`. The value must be agreed with the accountant; BankSync must not invent an accounting account.
 
 ## UX principles

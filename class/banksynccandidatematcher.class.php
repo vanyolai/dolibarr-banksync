@@ -191,7 +191,8 @@ class BankSyncCandidateMatcher
             }
         }
 
-        // Exact configured destination account + one unique exact group is deterministic.
+        // Exact configured destination account + one unique exact group is deterministic, and so
+        // are documents that the bank reference names and that add up to the bank amount.
         // This is used both for grouped social/fiscal contributions and a single VAT
         // declaration. If two domains are both plausible, no automatic confirmation occurs.
         if (!$hasConfirmedOrPosted) {
@@ -222,7 +223,7 @@ class BankSyncCandidateMatcher
                             (int) $candidate['target_id'],
                             (string) $candidate['allocated_amount'],
                             100,
-                            'auto-confirm:mapped-account+period+amount',
+                            isset($candidate['auto_method']) ? (string) $candidate['auto_method'] : 'auto-confirm:mapped-account+period+amount',
                             'confirmed',
                             (int) $userId
                         );
@@ -339,8 +340,8 @@ class BankSyncCandidateMatcher
     private function unreservedAmount($targetType, $targetId, $remaining)
     {
         if (!isset($this->reservedAmounts[$targetType][$targetId])) return $remaining;
-        $left = $remaining - $this->reservedAmounts[$targetType][$targetId]['amount'];
-        if ($left > 0.00001) return $left;
+        $left = BankSyncMatchManager::openAmount($remaining, $this->reservedAmounts[$targetType][$targetId]['amount']);
+        if (abs($left) > 0.00001) return $left;
         $this->fullyReserved[$targetType.':'.$targetId] = true;
         return $remaining;
     }
@@ -440,14 +441,14 @@ class BankSyncCandidateMatcher
         $sql = 'SELECT f.rowid, f.ref, f.ref_client, f.datef, f.date_lim_reglement, f.total_ttc, f.fk_soc, s.nom,';
         $sql .= ' COALESCE((SELECT SUM(pf.amount) FROM '.$this->db->prefix().'paiement_facture AS pf WHERE pf.fk_facture = f.rowid), 0) AS paid_amount';
         $sql .= ' FROM '.$this->db->prefix().'facture AS f INNER JOIN '.$this->db->prefix().'societe AS s ON s.rowid = f.fk_soc';
-        $sql .= ' WHERE f.entity = '.$this->entity.' AND f.paye = 0 AND f.fk_statut = 1 AND f.total_ttc > 0';
+        $sql .= ' WHERE f.entity = '.$this->entity.' AND f.paye = 0 AND f.fk_statut = 1 AND f.total_ttc <> 0';
         // Same-amount invoices first, so that the row limit can never hide them.
         $sql .= $dateFilter.' ORDER BY (ABS(f.total_ttc - '.abs((float) $transaction->amount).') <= 1) DESC, f.datef DESC'.$this->db->plimit(250, 0);
         $resql = $this->db->query($sql);
         if (!$resql) return $rows;
         while ($obj = $this->db->fetch_object($resql)) {
-            $remaining = max(0, (float) $obj->total_ttc - (float) $obj->paid_amount);
-            if ($remaining <= 0.00001) continue;
+            $remaining = BankSyncMatchManager::openAmount((float) $obj->total_ttc, (float) $obj->paid_amount);
+            if (abs($remaining) <= 0.00001) continue;
             $remaining = $this->unreservedAmount(BankSyncMatchManager::TARGET_CUSTOMER_INVOICE, (int) $obj->rowid, $remaining);
             $candidate = $this->scoreInvoice($transaction, $obj, BankSyncMatchManager::TARGET_CUSTOMER_INVOICE, $remaining, array($obj->ref, $obj->ref_client));
             if ($candidate !== null) {
@@ -456,7 +457,7 @@ class BankSyncCandidateMatcher
             }
         }
         $this->db->free($resql);
-        return $this->boostOnlyExactInvoice($transaction, $rows);
+        return $this->groupNamedInvoices($transaction, $this->boostOnlyExactInvoice($transaction, $rows));
     }
 
     private function findSupplierInvoices($transaction)
@@ -466,14 +467,14 @@ class BankSyncCandidateMatcher
         $sql = 'SELECT f.rowid, f.ref, f.ref_supplier, f.datef, f.date_lim_reglement, f.total_ttc, f.fk_soc, s.nom,';
         $sql .= ' COALESCE((SELECT SUM(pf.amount) FROM '.$this->db->prefix().'paiementfourn_facturefourn AS pf WHERE pf.fk_facturefourn = f.rowid), 0) AS paid_amount';
         $sql .= ' FROM '.$this->db->prefix().'facture_fourn AS f INNER JOIN '.$this->db->prefix().'societe AS s ON s.rowid = f.fk_soc';
-        $sql .= ' WHERE f.entity = '.$this->entity.' AND f.paye = 0 AND f.fk_statut = 1 AND f.total_ttc > 0';
+        $sql .= ' WHERE f.entity = '.$this->entity.' AND f.paye = 0 AND f.fk_statut = 1 AND f.total_ttc <> 0';
         // Same-amount invoices first, so that the row limit can never hide them.
         $sql .= $dateFilter.' ORDER BY (ABS(f.total_ttc - '.abs((float) $transaction->amount).') <= 1) DESC, f.datef DESC'.$this->db->plimit(250, 0);
         $resql = $this->db->query($sql);
         if (!$resql) return $rows;
         while ($obj = $this->db->fetch_object($resql)) {
-            $remaining = max(0, (float) $obj->total_ttc - (float) $obj->paid_amount);
-            if ($remaining <= 0.00001) continue;
+            $remaining = BankSyncMatchManager::openAmount((float) $obj->total_ttc, (float) $obj->paid_amount);
+            if (abs($remaining) <= 0.00001) continue;
             $remaining = $this->unreservedAmount(BankSyncMatchManager::TARGET_SUPPLIER_INVOICE, (int) $obj->rowid, $remaining);
             $candidate = $this->scoreInvoice($transaction, $obj, BankSyncMatchManager::TARGET_SUPPLIER_INVOICE, $remaining, array($obj->ref_supplier, $obj->ref));
             if ($candidate !== null) {
@@ -482,7 +483,7 @@ class BankSyncCandidateMatcher
             }
         }
         $this->db->free($resql);
-        return $this->boostOnlyExactInvoice($transaction, $rows);
+        return $this->groupNamedInvoices($transaction, $this->boostOnlyExactInvoice($transaction, $rows));
     }
 
     /**
@@ -502,6 +503,37 @@ class BankSyncCandidateMatcher
             $rows[$i]['confidence'] = min(100, $rows[$i]['confidence'] + 15);
             $rows[$i]['reasons'][] = 'Only open invoice of the partner with this amount';
             $rows[$i]['reason_codes'][] = 'amount_unique';
+        }
+        return $rows;
+    }
+
+    /**
+     * The bank reference names several documents of one partner, and together they give the bank
+     * amount. Credit notes count with their negative balance, so an invoice paid less a credit
+     * note is recognised, too. Every document is then allocated in full.
+     */
+    private function groupNamedInvoices($transaction, array $rows)
+    {
+        $named = array();
+        foreach ($rows as $i => $row) if (in_array('reference', $row['reason_codes'], true)) $named[$row['partner_id']][] = $i;
+        foreach ($named as $partnerId => $indexes) {
+            if (count($indexes) < 2) continue;
+            $total = 0.0;
+            $identified = true;
+            foreach ($indexes as $i) {
+                $total += (float) $rows[$i]['remaining_amount'];
+                if (!array_intersect(array('partner', 'account'), $rows[$i]['reason_codes'])) $identified = false;
+            }
+            if (!$this->moneyEquals($total, abs((float) $transaction->amount))) continue;
+            foreach ($indexes as $i) {
+                $rows[$i]['confidence'] = min(100, $rows[$i]['confidence'] + 40);
+                $rows[$i]['reasons'][] = 'Named documents add up to the bank amount';
+                $rows[$i]['reason_codes'][] = 'amount_documents';
+                $rows[$i]['allocated_amount'] = $rows[$i]['remaining_amount'];
+                $rows[$i]['group_key'] = 'invoices:'.$partnerId;
+                $rows[$i]['auto_confirm_group'] = $identified;
+                $rows[$i]['auto_method'] = 'auto-confirm:named-documents+exact-total';
+            }
         }
         return $rows;
     }
@@ -548,6 +580,7 @@ class BankSyncCandidateMatcher
         }
         $score = min(100, $score);
         if ($score < 45) return null;
+        if ($remaining < 0) { $reasons[] = 'Credit note, lowers the payment'; $reasonCodes[] = 'credit_note'; }
         $ref = '';
         foreach ($refs as $refCandidate) {
             if (trim((string) $refCandidate) !== '') { $ref = (string) $refCandidate; break; }

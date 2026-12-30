@@ -187,7 +187,9 @@ class BankSyncPostingService
                 continue;
             }
             $allocated = (float) $match->allocated_amount;
-            if ($allocated <= 0) {
+            $isInvoice = in_array($targetType, array(BankSyncMatchManager::TARGET_CUSTOMER_INVOICE, BankSyncMatchManager::TARGET_SUPPLIER_INVOICE), true);
+            // Only a credit note may lower the payment.
+            if (abs($allocated) <= 0.00001 || ($allocated < 0 && !$isInvoice)) {
                 $preview['errors'][] = 'BankSyncPostingInvalidAllocation';
                 continue;
             }
@@ -242,17 +244,12 @@ class BankSyncPostingService
                 $label = !empty($invoice->thirdparty->name) ? (string) $invoice->thirdparty->name : '';
             }
 
-            if (in_array($targetType, array(BankSyncMatchManager::TARGET_CUSTOMER_INVOICE, BankSyncMatchManager::TARGET_SUPPLIER_INVOICE), true)) {
+            if ($isInvoice) {
                 if ($thirdpartyId === 0) $thirdpartyId = $invoiceThirdpartyId;
                 elseif ($invoiceThirdpartyId !== $thirdpartyId) $preview['errors'][] = 'BankSyncPostingMultipleThirdparties';
-
-                if (($targetType === BankSyncMatchManager::TARGET_CUSTOMER_INVOICE && (int) $invoice->type === Facture::TYPE_CREDIT_NOTE)
-                    || ($targetType === BankSyncMatchManager::TARGET_SUPPLIER_INVOICE && (int) $invoice->type === FactureFournisseur::TYPE_CREDIT_NOTE)) {
-                    $preview['errors'][] = 'BankSyncPostingCreditNoteNotSupportedYet';
-                }
             }
 
-            if (!$existingIsPosted && $allocated - abs($remaining) > 0.00001) $preview['errors'][] = 'BankSyncPostingAllocationExceedsCurrentRemaining';
+            if (!$existingIsPosted && !BankSyncMatchManager::allocationFits($allocated, $remaining)) $preview['errors'][] = 'BankSyncPostingAllocationExceedsCurrentRemaining';
 
             $remainingBefore = $existingIsPosted ? $remaining + $allocated : $remaining;
             $remainingAfter = $existingIsPosted ? $remaining : $remaining - $allocated;

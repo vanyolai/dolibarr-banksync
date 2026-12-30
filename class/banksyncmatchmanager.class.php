@@ -245,6 +245,21 @@ class BankSyncMatchManager
         if (!$this->db->query($sql)) throw new RuntimeException($this->db->lasterror());
     }
 
+    /** What is left of a document. Credit notes have a negative total and stay negative until used up. */
+    public static function openAmount($total, $used)
+    {
+        $left = (float) $total - (float) $used;
+        return (float) $total < 0 ? min(0.0, $left) : max(0.0, $left);
+    }
+
+    /** True when an allocation has the sign of the open amount and does not take more than that. */
+    public static function allocationFits($allocated, $open)
+    {
+        $allocated = (float) $allocated;
+        $open = (float) $open;
+        return $allocated < 0 ? $allocated >= min(0.0, $open) - 0.00001 : $allocated <= max(0.0, $open) + 0.00001;
+    }
+
     public static function roundingTolerance($currency)
     {
         $currency = strtoupper(trim((string) $currency));
