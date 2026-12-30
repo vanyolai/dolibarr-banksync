@@ -60,7 +60,7 @@ print '<input type="hidden" name="action" value="save">';
 print '<table class="noborder centpercent">';
 print '<tr class="liste_titre"><th>'.$langs->trans('Parameter').'</th><th>'.$langs->trans('Value').'</th></tr>';
 print '<tr class="oddeven"><td>'.$langs->trans('BankSyncVersion').'</td><td>'.dol_escape_htmltag(BankSyncSchema::VERSION).'</td></tr>';
-print '<tr class="oddeven"><td>'.$langs->trans('BankSyncAvailableProviders').'</td><td>BinX CSV</td></tr>';
+print '<tr class="oddeven"><td>'.$langs->trans('BankSyncAvailableProviders').'</td><td>BinX CSV, Wise CSV</td></tr>';
 $form = new Form($db);
 $postingModes = array();
 foreach (array(BankSyncBulkPosting::MODE_MANUAL, BankSyncBulkPosting::MODE_APPROVAL, BankSyncBulkPosting::MODE_AUTO) as $mode) $postingModes[$mode] = $langs->trans('BankSyncPostingMode_'.$mode);

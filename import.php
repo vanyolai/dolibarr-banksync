@@ -22,6 +22,7 @@ require_once DOL_DOCUMENT_ROOT.'/core/lib/files.lib.php';
 require_once __DIR__.'/lib/banksync.lib.php';
 require_once __DIR__.'/class/banksyncschema.class.php';
 require_once __DIR__.'/class/provider/binxcsvprovider.class.php';
+require_once __DIR__.'/class/provider/wisecsvprovider.class.php';
 require_once __DIR__.'/class/banksyncimporter.class.php';
 
 $langs->load('banksync@banksync');
@@ -45,11 +46,13 @@ if ($providerKey === '') {
     $providerKey = BinxCsvProvider::PROVIDER_KEY;
 }
 
-$lastResult = null;
-$statement = null;
+$providers = array();
+foreach (array(new BinxCsvProvider(), new WiseCsvProvider()) as $provider) $providers[$provider->getKey()] = $provider;
+/** @var array<int,array{statement:BankStatement,result:array<string,mixed>}> $imports */
+$imports = array();
 
 if ($action === 'import') {
-    if ($providerKey !== BinxCsvProvider::PROVIDER_KEY) {
+    if (!isset($providers[$providerKey])) {
         setEventMessages($langs->trans('BankSyncUnsupportedProvider'), null, 'errors');
     } elseif (empty($_FILES['statement_file']) || !isset($_FILES['statement_file']['error'])) {
         setEventMessages($langs->trans('BankSyncFileRequired'), null, 'errors');
@@ -81,23 +84,34 @@ if ($action === 'import') {
                             throw new RuntimeException('Unable to hash uploaded CSV.');
                         }
 
-                        $provider = new BinxCsvProvider();
-                        $statement = $provider->fetch(array('path' => $tempPath));
-
+                        $provider = $providers[$providerKey];
+                        $statements = $provider->fetchAll(array('path' => $tempPath));
                         $importer = new BankSyncImporter($db, $user->id, $conf->entity);
-                        $lastResult = $importer->importStatement($statement, $originalName, $sourceHash);
-
-                        if (!empty($lastResult['duplicate_file'])) {
-                            setEventMessages($langs->trans('BankSyncDuplicateFile', $lastResult['import_id']), null, 'warnings');
-                        } else {
-                            setEventMessages(
-                                $langs->trans('BankSyncImportSuccess', $lastResult['imported_count'], $lastResult['skipped_count']),
-                                null,
-                                'mesgs'
-                            );
+                        // One file with several currencies is stored whole or not at all.
+                        $db->begin();
+                        try {
+                            foreach ($statements as $statement) {
+                                $hash = count($statements) > 1 ? hash('sha256', $sourceHash.$statement->currency) : $sourceHash;
+                                $imports[] = array('statement' => $statement, 'result' => $importer->importStatement($statement, $originalName, $hash));
+                            }
+                            $db->commit();
+                        } catch (Throwable $e) {
+                            $imports = array();
+                            $db->rollback();
+                            throw $e;
                         }
-                        if (empty($lastResult['fk_bank_account'])) {
-                            setEventMessages($langs->trans('BankSyncSourceAccountNeedsMapping'), null, 'warnings');
+
+                        foreach ($imports as $import) {
+                            $result = $import['result'];
+                            if (!empty($result['duplicate_file'])) {
+                                setEventMessages($langs->trans('BankSyncDuplicateFile', $result['import_id']), null, 'warnings');
+                            } else {
+                                setEventMessages($langs->trans('BankSyncImportSuccess', $result['imported_count'], $result['skipped_count']).(count($imports) > 1 ? ' ('.$import['statement']->currency.')' : ''), null, 'mesgs');
+                            }
+                            if (empty($result['fk_bank_account'])) setEventMessages($langs->trans('BankSyncSourceAccountNeedsMapping'), null, 'warnings');
+                        }
+                        if ($provider instanceof WiseCsvProvider && $provider->getIgnoredRows() > 0) {
+                            setEventMessages($langs->trans('BankSyncRowsNotCompleted', $provider->getIgnoredRows()), null, 'warnings');
                         }
                     } catch (Exception $e) {
                         dol_syslog('BankSync import failed: '.$e->getMessage(), LOG_ERR);
@@ -123,7 +137,7 @@ print '<input type="hidden" name="action" value="import">';
 print '<table class="border centpercent">';
 print '<tr><td class="titlefieldcreate fieldrequired">'.$langs->trans('BankSyncProvider').'</td><td>';
 print '<select name="provider" class="flat minwidth200">';
-print '<option value="binx_csv"'.($providerKey === 'binx_csv' ? ' selected' : '').'>BinX CSV</option>';
+foreach ($providers as $key => $provider) print '<option value="'.$key.'"'.($providerKey === $key ? ' selected' : '').'>'.dol_escape_htmltag($provider->getLabel()).'</option>';
 print '</select>';
 print '</td></tr>';
 print '<tr><td class="fieldrequired">'.$langs->trans('BankSyncStatementFile').'</td><td>';
@@ -137,7 +151,9 @@ print '<input type="submit" class="button button-save" value="'.$langs->trans('B
 print '</div>';
 print '</form>';
 
-if ($statement !== null && $lastResult !== null) {
+foreach ($imports as $import) {
+    $statement = $import['statement'];
+    $lastResult = $import['result'];
     print '<br>';
     print load_fiche_titre($langs->trans('BankSyncParsedStatement'), '', 'bank');
     print '<table class="border centpercent">';

@@ -1,0 +1,6 @@
+Azonosító,Státusz,Irány,Létrehozva,Teljesítve,"Díj összege (forráspénznem)","Forráspénznem díja","Célösszeg díja","Célpénznem díja","Küldő fél neve","Forrásösszeg (a díjak levonása után)","Forrás pénznem","Kereskedő neve","Célösszeg (a díjak levonása után)","Cél pénznem","Átváltási árfolyam",Közlemény,"Csoportos utalások",Létrehozta,Kategória,Megjegyzés
+TRANSFER-1000000001,COMPLETED,IN,"2026-12-28 02:33:46","2026-12-28 02:33:48",0.00,HUF,,,"Minta Saját Korlátolt Felelősségű Társaság",65000.00,HUF,"Minta Saját Kft.",65000.0,HUF,1.0,,,"Minta Anna","Pénz hozzáadva",
+"CARD_TRANSACTION-1000000002",COMPLETED,OUT,"2026-12-28 02:25:58","2026-12-28 02:25:58",345.00,HUF,,,"Minta Saját Kft.",63972.84,HUF,"Minta Szoftver",174.99,EUR,0.0027353800000000,,,"Minta Anna","Szoftver",
+"CARD_TRANSACTION-1000000003",CANCELLED,OUT,"2026-12-22 08:00:06",,0.00,HUF,,,"Minta Saját Kft.",25636.00,HUF,"Minta Kút",25636.00,HUF,1.0000000000000000,,,"Minta Anna",Utazás,
+TRANSFER-1000000004,COMPLETED,IN,"2026-12-15 06:40:58","2026-12-15 06:41:00",0.00,HUF,,,"Minta Vevő Kft.",27722.00,HUF,"Minta Saját Kft.",27722.0,HUF,1.0,E-DN-2026-81,,"Minta Anna","Pénz hozzáadva",
+BALANCE_TRANSACTION-1000000005,COMPLETED,NEUTRAL,"2026-12-14 06:40:58","2026-12-14 06:41:00",150.00,HUF,,,"Minta Saját Kft.",36600.00,HUF,"Minta Saját Kft.",100.00,EUR,0.00273224,,,"Minta Anna",,

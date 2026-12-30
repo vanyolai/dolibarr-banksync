@@ -25,8 +25,8 @@ interface BankDataProviderInterface
      * API providers can receive account/date/auth context later.
      *
      * @param array<string,mixed> $context Provider-specific context
-     * @return BankStatement
+     * @return BankStatement[] One statement per account and currency
      * @throws Exception
      */
-    public function fetch(array $context);
+    public function fetchAll(array $context);
 }

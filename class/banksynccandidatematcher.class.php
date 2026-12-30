@@ -34,6 +34,9 @@ class BankSyncCandidateMatcher
     /** @var array<int,array<int,string>> */
     private $partnerAccounts = array();
 
+    /** Days between the two statements of one transfer between own accounts. */
+    const TRANSFER_DAYS = 3;
+
     /** Reason codes that identify the partner beyond doubt. */
     const PARTNER_PROOFS = array('partner', 'partner_history');
 
@@ -107,6 +110,8 @@ class BankSyncCandidateMatcher
                 $candidates = array_merge($candidates, $this->findVatDeclarations($transaction, false));
             }
         }
+
+        if (in_array($eventType, array('transfer', 'internal_transfer', 'other'), true)) $candidates = array_merge($candidates, $this->findInternalTransfers($transaction));
 
         // Targets other payments already use stay visible with that payment, also when nothing is left of them.
         foreach ($candidates as &$candidate) {
@@ -377,6 +382,105 @@ class BankSyncCandidateMatcher
         foreach (array(BankSyncMatchManager::TARGET_CUSTOMER_INVOICE, BankSyncMatchManager::TARGET_SUPPLIER_INVOICE, BankSyncMatchManager::TARGET_SALARY, BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION, BankSyncMatchManager::TARGET_VAT) as $type) {
             $this->reservedAmounts[$type] = $this->matchManager->getReservedAmounts($type, $transactionId);
         }
+    }
+
+    /**
+     * Money moved between the company's own accounts. The proof is the company's own name on one
+     * of the two statements and the opposite amount on the other one. While the other statement is
+     * not imported yet, the name alone suggests the accounts it can have come from or gone to.
+     */
+    private function findInternalTransfers($transaction)
+    {
+        global $mysoc;
+        if (empty($transaction->fk_bank_account)) return array();
+        $ownName = is_object($mysoc) ? BankSyncNameMatcher::normalizeCompanyName((string) $mysoc->name) : '';
+        $isOwn = function ($name) use ($ownName) {
+            return $ownName !== '' && BankSyncNameMatcher::normalizeCompanyName((string) $name) === $ownName;
+        };
+        $named = $isOwn($transaction->counterparty_name);
+        $prefix = $this->db->prefix();
+        $account = (int) $transaction->fk_bank_account;
+
+        $sql = 'SELECT DISTINCT ba.rowid, ba.ref, ba.label FROM '.$prefix.'banksync_account AS a INNER JOIN '.$prefix.'bank_account AS ba ON ba.rowid = a.fk_bank_account';
+        $sql .= ' WHERE a.entity = '.$this->entity.' AND ba.clos = 0 AND ba.rowid <> '.$account;
+        $sql .= " AND ba.currency_code = '".$this->db->escape((string) $transaction->currency)."' ORDER BY ba.rowid";
+        $resql = $this->db->query($sql);
+        if (!$resql) throw new RuntimeException($this->db->lasterror());
+        $accounts = array();
+        while ($obj = $this->db->fetch_object($resql)) $accounts[(int) $obj->rowid] = $obj;
+        $this->db->free($resql);
+        if (empty($accounts)) return array();
+
+        $sql = 'SELECT t.rowid, t.counterparty_name, t.booking_date, a.fk_bank_account FROM '.$prefix.'banksync_transaction AS t';
+        $sql .= ' INNER JOIN '.$prefix.'banksync_account AS a ON a.rowid = t.fk_banksync_account';
+        $sql .= ' WHERE t.entity = '.$this->entity.' AND a.fk_bank_account IN ('.implode(',', array_keys($accounts)).')';
+        $sql .= " AND t.currency = '".$this->db->escape((string) $transaction->currency)."' AND ABS(t.amount + (".$this->decimalString($transaction->amount).')) < 0.00001';
+        $sql .= $this->dateFilter('t.booking_date', (string) $transaction->booking_date, self::TRANSFER_DAYS, self::TRANSFER_DAYS);
+        $sql .= " AND t.status <> 'ignored' AND COALESCE(t.bank_event_type, '') IN ('transfer', 'internal_transfer', 'other')";
+        // The other side may be reconciled already, but only as the same transfer.
+        $sql .= ' AND NOT EXISTS (SELECT 1 FROM '.$prefix."banksync_match AS m WHERE m.fk_transaction = t.rowid AND m.status IN ('confirmed', 'posted')";
+        $sql .= " AND NOT (m.target_type = '".BankSyncMatchManager::TARGET_INTERNAL_TRANSFER."' AND m.target_id = ".$account.'))';
+        $resql = $this->db->query($sql);
+        if (!$resql) throw new RuntimeException($this->db->lasterror());
+        $others = array();
+        while ($obj = $this->db->fetch_object($resql)) $others[] = $obj;
+        $this->db->free($resql);
+
+        $found = array();
+        foreach ($others as $other) {
+            $proven = $named || $isOwn($other->counterparty_name);
+            $id = (int) $other->fk_bank_account;
+            if (isset($found[$id]) && $found[$id]['confidence'] >= ($proven ? 95 : 55)) continue;
+            $found[$id] = array(
+                'confidence' => $proven ? 95 : 55,
+                'reason_codes' => $proven ? array('own_name', 'transfer_other_side') : array('transfer_other_side'),
+                'date' => (string) $other->booking_date,
+            );
+        }
+        // Exactly one opposite movement leaves no doubt.
+        if (count($others) === 1) {
+            $id = (int) $others[0]->fk_bank_account;
+            if ($found[$id]['confidence'] === 95 && $this->isOnlyTransfer($transaction)) {
+                $found[$id]['confidence'] = 100;
+                $found[$id]['auto_confirm_group'] = true;
+                $found[$id]['group_key'] = 'transfer:'.$id;
+                $found[$id]['auto_method'] = 'auto-confirm:own-transfer+both-sides';
+            }
+        }
+        if (empty($found) && $named) {
+            foreach (array_keys($accounts) as $id) $found[$id] = array('confidence' => 65, 'reason_codes' => array('own_name'), 'date' => '');
+        }
+
+        $rows = array();
+        $amount = $this->decimalString(abs((float) $transaction->amount));
+        foreach ($found as $id => $row) {
+            $rows[] = $row + array(
+                'target_type' => BankSyncMatchManager::TARGET_INTERNAL_TRANSFER,
+                'target_id' => $id,
+                'ref' => (string) $accounts[$id]->ref,
+                'label' => (string) $accounts[$id]->label,
+                'remaining_amount' => $amount,
+                'allocated_amount' => $amount,
+                'url' => '/compta/bank/card.php?id='.$id,
+            );
+        }
+        return $rows;
+    }
+
+    /** False when a second movement of this account could be the same transfer. */
+    private function isOnlyTransfer($transaction)
+    {
+        $sql = 'SELECT COUNT(*) AS nb FROM '.$this->db->prefix().'banksync_transaction AS t';
+        $sql .= ' INNER JOIN '.$this->db->prefix().'banksync_account AS a ON a.rowid = t.fk_banksync_account';
+        $sql .= ' WHERE t.entity = '.$this->entity.' AND a.fk_bank_account = '.((int) $transaction->fk_bank_account).' AND t.rowid <> '.((int) $transaction->rowid);
+        $sql .= " AND t.currency = '".$this->db->escape((string) $transaction->currency)."' AND ABS(t.amount - (".$this->decimalString($transaction->amount).')) < 0.00001';
+        $sql .= " AND t.status <> 'ignored' AND COALESCE(t.bank_event_type, '') IN ('transfer', 'internal_transfer', 'other')";
+        $sql .= $this->dateFilter('t.booking_date', (string) $transaction->booking_date, 2 * self::TRANSFER_DAYS, 2 * self::TRANSFER_DAYS);
+        $resql = $this->db->query($sql);
+        if (!$resql) throw new RuntimeException($this->db->lasterror());
+        $obj = $this->db->fetch_object($resql);
+        $this->db->free($resql);
+        return (int) $obj->nb === 0;
     }
 
     /** Open balance less what other payments already took; a fully taken target is scored by its whole balance. */

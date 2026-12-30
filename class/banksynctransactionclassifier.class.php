@@ -55,6 +55,19 @@ class BankSyncTransactionClassifier
             }
         }
 
+        if ($transaction->provider === 'wise_csv') {
+            $isCredit = (float) $transaction->amount > 0;
+            $map = array(
+                'FEE' => array(self::TYPE_BANK_FEE, ''),
+                'ACCRUAL_CHARGE' => array(self::TYPE_BANK_FEE, ''),
+                'CARD' => array($isCredit ? self::TYPE_REFUND : self::TYPE_CARD, 'CB'),
+                'TRANSFER' => array(self::TYPE_TRANSFER, 'VIR'),
+                'BALANCE' => array(self::TYPE_CONVERSION, ''),
+                'DIRECT_DEBIT' => array(self::TYPE_DIRECT_DEBIT, 'PRE'),
+            );
+            if (isset($map[$code])) return $this->apply($transaction, $map[$code][0], $map[$code][1], 100, 'wise_code:'.$code);
+        }
+
         if ($transaction->bankEventType !== '') {
             return $transaction;
         }
