@@ -84,6 +84,9 @@ Notes:
 
 ## Rounding tolerance
 
+- A bank moves whole forints only. When the bank amount is whole, every allocation is stored in whole forints, also when the document total has a fraction (total 34,694.98, payment and allocation 34,695). The parts of a group still add up to the bank amount.
+- A difference below one forint cannot be paid. Such a document counts as fully covered, and posting marks it as paid with Dolibarr's own `setPaid()`; the preview says so. This is separate from the ±1 HUF rule below, which is about whole forints.
+
 - Tiny differences should not leave transactions permanently `partially_matched`.
 - Current reconciliation tolerance:
   - HUF: ±1 HUF

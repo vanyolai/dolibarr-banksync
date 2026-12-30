@@ -264,6 +264,7 @@ class BankSyncPostingService
                 'remaining_after' => $remainingAfter,
                 'url' => $url,
             );
+            if (!$existingIsPosted && BankSyncMatchManager::isUnpayableFraction($remainingAfter)) $preview['warnings'][] = 'BankSyncPostingFractionSettled';
         }
 
         if (!$existingIsPosted && $targetType === BankSyncMatchManager::TARGET_CUSTOMER_INVOICE && (float) $transaction->amount < 0) $preview['errors'][] = 'BankSyncPostingUnexpectedDirection';
@@ -305,6 +306,8 @@ class BankSyncPostingService
                 throw new RuntimeException('BankSyncPostingTargetNotSupportedYet');
             }
 
+            $this->settleFractions($preview, $user);
+
             if (!empty($native['items']) && is_array($native['items'])) {
                 foreach ($native['items'] as $item) {
                     $this->postingManager->addItem(
@@ -333,6 +336,21 @@ class BankSyncPostingService
         } catch (Throwable $e) {
             $this->db->rollback('BankSync native posting');
             throw $e;
+        }
+    }
+
+    /** Dolibarr closes a document only at a difference of exactly zero, so close it when just a fraction of a forint is left. */
+    private function settleFractions(array $preview, $user)
+    {
+        foreach ($preview['rows'] as $row) {
+            if ($row['remaining_after'] === null || !BankSyncMatchManager::isUnpayableFraction($row['remaining_after'])) continue;
+            $type = (string) $row['target_type'];
+            if ($type === BankSyncMatchManager::TARGET_CUSTOMER_INVOICE) $target = new Facture($this->db);
+            elseif ($type === BankSyncMatchManager::TARGET_SUPPLIER_INVOICE) $target = new FactureFournisseur($this->db);
+            elseif ($type === BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION) $target = new ChargeSociales($this->db);
+            elseif ($type === BankSyncMatchManager::TARGET_VAT) $target = new Tva($this->db);
+            else continue;
+            if ($target->fetch((int) $row['target_id']) <= 0 || $target->setPaid($user) < 0) throw new RuntimeException('BankSyncPostingFractionSettleFailed');
         }
     }
 

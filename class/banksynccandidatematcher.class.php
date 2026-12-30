@@ -103,6 +103,8 @@ class BankSyncCandidateMatcher
         }
         unset($candidate);
 
+        $candidates = $this->roundAllocations($transaction, $candidates);
+
         usort($candidates, function ($a, $b) {
             if ((int) $a['confidence'] !== (int) $b['confidence']) return ((int) $a['confidence'] > (int) $b['confidence']) ? -1 : 1;
             $dateA = isset($a['date_distance']) ? (int) $a['date_distance'] : PHP_INT_MAX;
@@ -536,6 +538,36 @@ class BankSyncCandidateMatcher
             }
         }
         return $rows;
+    }
+
+    /**
+     * Allocates whole forints. When a group adds up to the bank amount, the rounded parts still
+     * do: the forint left over goes to the document whose rounding is the furthest off.
+     */
+    private function roundAllocations($transaction, array $candidates)
+    {
+        $exact = array();
+        $bankAmount = abs((float) $transaction->amount);
+        $groups = array();
+        foreach ($candidates as $i => $candidate) {
+            $exact[$i] = (float) $candidate['allocated_amount'];
+            $candidates[$i]['allocated_amount'] = $this->decimalString(BankSyncMatchManager::wholeAmount($exact[$i], $bankAmount, (string) $transaction->currency));
+            if (!empty($candidate['group_key'])) $groups[(string) $candidate['group_key']][] = $i;
+        }
+        foreach ($groups as $indexes) {
+            if (count($indexes) < 2 || !$this->moneyEquals(array_sum(array_intersect_key($exact, array_flip($indexes))), $bankAmount)) continue;
+            $sum = 0.0;
+            foreach ($indexes as $i) $sum += (float) $candidates[$i]['allocated_amount'];
+            for ($missing = (int) round($bankAmount - $sum); $missing !== 0; $missing -= $step) {
+                $step = $missing > 0 ? 1 : -1;
+                $furthest = $indexes[0];
+                foreach ($indexes as $i) {
+                    if ($step * ($exact[$i] - (float) $candidates[$i]['allocated_amount']) > $step * ($exact[$furthest] - (float) $candidates[$furthest]['allocated_amount'])) $furthest = $i;
+                }
+                $candidates[$furthest]['allocated_amount'] = $this->decimalString((float) $candidates[$furthest]['allocated_amount'] + $step);
+            }
+        }
+        return $candidates;
     }
 
     private function scoreInvoice($transaction, $invoice, $targetType, $remaining, array $refs)
