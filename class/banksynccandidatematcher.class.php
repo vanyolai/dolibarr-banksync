@@ -4,6 +4,7 @@
 require_once __DIR__.'/banksyncmatchmanager.class.php';
 require_once __DIR__.'/banksynctaxaccountmanager.class.php';
 require_once __DIR__.'/banksyncvataccountmanager.class.php';
+require_once __DIR__.'/banksyncnamematcher.class.php';
 
 /**
  * Finds Dolibarr business objects that may explain a staged bank transaction.
@@ -153,7 +154,7 @@ class BankSyncCandidateMatcher
                     (int) $autoConfirmCandidate['target_id'],
                     (string) $autoConfirmCandidate['allocated_amount'],
                     (int) $autoConfirmCandidate['confidence'],
-                    'auto-confirm:exact-amount+reference+identity',
+                    in_array('amount', $autoConfirmCandidate['reason_codes'], true) ? 'auto-confirm:exact-amount+reference+identity' : 'auto-confirm:rounded-amount+reference+identity',
                     'confirmed',
                     (int) $userId
                 );
@@ -233,12 +234,30 @@ class BankSyncCandidateMatcher
         ), true)) return false;
         if ((int) $candidate['confidence'] < 100) return false;
         $codes = isset($candidate['reason_codes']) && is_array($candidate['reason_codes']) ? $candidate['reason_codes'] : array();
-        if (!in_array('amount', $codes, true) || !in_array('reference', $codes, true)) return false;
+        if (!in_array('amount', $codes, true) && !in_array('amount_rounding', $codes, true)) return false;
+        if (!in_array('reference', $codes, true)) return false;
         return in_array('partner', $codes, true) || in_array('account', $codes, true);
     }
 
+    /**
+     * Business domain configured for the destination account of an outgoing transfer.
+     *
+     * @return array{target_type:string,label:string}|null
+     */
+    public function mappedTarget($transaction)
+    {
+        if ((float) $transaction->amount >= 0 || !in_array((string) $transaction->bank_event_type, array('transfer', 'other'), true)) return null;
+        $account = (string) $transaction->counterparty_account;
+        if ($account === '') return null;
+        $labels = array();
+        foreach ($this->taxAccountManager->getMappingsByAccount($account) as $mapping) $labels[] = trim((string) $mapping->type_label);
+        if (!empty($labels)) return array('target_type' => BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION, 'label' => implode(', ', array_unique(array_filter($labels))));
+        if ($this->vatAccountManager->findByAccount($account)) return array('target_type' => BankSyncMatchManager::TARGET_VAT, 'label' => '');
+        return null;
+    }
+
     /** @return int Number of transactions scanned */
-    public function refreshOpenTransactions($userId, $limit = 100)
+    public function refreshOpenTransactions($userId, $limit = 1000)
     {
         $sql = 'SELECT t.rowid FROM '.$this->db->prefix().'banksync_transaction AS t';
         $sql .= ' WHERE t.entity = '.$this->entity;
@@ -295,7 +314,7 @@ class BankSyncCandidateMatcher
             }
         }
         $this->db->free($resql);
-        return $rows;
+        return $this->boostOnlyExactInvoice($transaction, $rows);
     }
 
     private function findSupplierInvoices($transaction)
@@ -319,6 +338,27 @@ class BankSyncCandidateMatcher
             }
         }
         $this->db->free($resql);
+        return $this->boostOnlyExactInvoice($transaction, $rows);
+    }
+
+    /**
+     * A transfer to a clearly identified partner is a strong hint when exactly one of the
+     * partner's open invoices has this amount, even if the bank reference is some other
+     * number (order, pro forma). It stays advisory: auto-confirm still needs the reference.
+     */
+    private function boostOnlyExactInvoice($transaction, array $rows)
+    {
+        if ((string) $transaction->bank_event_type === 'card') return $rows;
+        $exact = array();
+        foreach ($rows as $i => $row) if (in_array('amount', $row['reason_codes'], true)) $exact[$row['partner_id']][] = $i;
+        foreach ($exact as $indexes) {
+            if (count($indexes) !== 1) continue;
+            $i = $indexes[0];
+            if (!in_array('partner', $rows[$i]['reason_codes'], true) && !in_array('account', $rows[$i]['reason_codes'], true)) continue;
+            $rows[$i]['confidence'] = min(100, $rows[$i]['confidence'] + 15);
+            $rows[$i]['reasons'][] = 'Only open invoice of the partner with this amount';
+            $rows[$i]['reason_codes'][] = 'amount_unique';
+        }
         return $rows;
     }
 
@@ -330,6 +370,8 @@ class BankSyncCandidateMatcher
 
         if ($this->moneyEquals($amount, $remaining)) {
             $score += 40; $reasons[] = 'Exact amount'; $reasonCodes[] = 'amount';
+        } elseif ($remaining > 0 && abs($amount - $remaining) <= BankSyncMatchManager::roundingTolerance((string) $transaction->currency) + 0.00001) {
+            $score += 35; $reasons[] = 'Amount equal within rounding'; $reasonCodes[] = 'amount_rounding';
         } elseif ($remaining > 0 && $amount > 0 && abs($amount - $remaining) / max($amount, $remaining) <= 0.02) {
             $score += 18; $reasons[] = 'Amount within 2%'; $reasonCodes[] = 'amount_near';
         }
@@ -343,7 +385,7 @@ class BankSyncCandidateMatcher
         if (!$isCard && $account !== '' && $this->partnerAccountMatches((int) $invoice->fk_soc, $account)) {
             $score += 35; $reasons[] = 'Counterparty bank account'; $reasonCodes[] = 'account';
         }
-        $nameScore = $this->nameStrength((string) $transaction->counterparty_name, (string) $invoice->nom);
+        $nameScore = BankSyncNameMatcher::strength((string) $transaction->counterparty_name, (string) $invoice->nom, $isCard);
         if ($nameScore >= 2) {
             $score += $isCard ? 50 : 20; $reasons[] = $isCard ? 'Card merchant name' : 'Counterparty name'; $reasonCodes[] = 'partner';
         } elseif ($nameScore === 1) {
@@ -371,6 +413,7 @@ class BankSyncCandidateMatcher
             'target_id' => (int) $invoice->rowid,
             'ref' => $ref,
             'label' => (string) $invoice->nom,
+            'partner_id' => (int) $invoice->fk_soc,
             'date' => (string) $invoice->datef,
             'remaining_amount' => $this->decimalString($remaining),
             'allocated_amount' => $this->decimalString(min($amount, $remaining)),
@@ -395,7 +438,7 @@ class BankSyncCandidateMatcher
         $resql = $this->db->query($sql);
         if (!$resql) return $rows;
 
-        $bankText = $this->normalizeText((string) $transaction->counterparty_name.' '.(string) $transaction->reference);
+        $bankText = BankSyncNameMatcher::normalizeText((string) $transaction->counterparty_name.' '.(string) $transaction->reference);
         $salaryMarker = $this->hasAnyToken($bankText, array('munkaber', 'berfizetes', 'salary', 'wage', 'payroll'));
         $amount = abs((float) $transaction->amount);
         while ($obj = $this->db->fetch_object($resql)) {
@@ -406,7 +449,7 @@ class BankSyncCandidateMatcher
             elseif ($remaining > 0 && $amount > 0 && abs($amount - $remaining) / max($amount, $remaining) <= 0.02) { $score += 20; $reasons[] = 'Amount within 2%'; $reasonCodes[] = 'amount_near'; }
             if ($salaryMarker) { $score += 25; $reasons[] = 'Salary marker in bank text'; $reasonCodes[] = 'salary_marker'; }
             $employee = trim((string) $obj->lastname.' '.(string) $obj->firstname);
-            $nameScore = $this->nameStrength((string) $transaction->counterparty_name, $employee);
+            $nameScore = BankSyncNameMatcher::strength((string) $transaction->counterparty_name, $employee);
             if ($nameScore >= 2) { $score += 30; $reasons[] = 'Employee name'; $reasonCodes[] = 'employee'; }
             elseif ($nameScore === 1) { $score += 15; $reasons[] = 'Similar employee name'; $reasonCodes[] = 'employee_similar'; }
             $periodStart = (string) $obj->datesp;
@@ -471,7 +514,7 @@ class BankSyncCandidateMatcher
         $resql = $this->db->query($sql);
         if (!$resql) return $rows;
 
-        $bankText = $this->normalizeText((string) $transaction->counterparty_name.' '.(string) $transaction->reference);
+        $bankText = BankSyncNameMatcher::normalizeText((string) $transaction->counterparty_name.' '.(string) $transaction->reference);
         $taxMarker = $this->hasAnyToken($bankText, array('nav', 'ado', 'jarulek', 'szocho', 'szja', 'tb', 'social', 'tax'));
         $amount = abs((float) $transaction->amount);
         $open = array();
@@ -548,7 +591,7 @@ class BankSyncCandidateMatcher
             $score = 0; $reasons = array(); $reasonCodes = array();
             if ($this->moneyEquals($amount, $remaining)) { $score += 45; $reasons[] = 'Exact amount'; $reasonCodes[] = 'amount'; }
             if ($taxMarker) { $score += 20; $reasons[] = 'Tax/social contribution marker'; $reasonCodes[] = 'tax_marker'; }
-            $targetText = $this->normalizeText((string) $obj->libelle.' '.(string) $obj->type_label.' '.(string) $obj->type_code);
+            $targetText = BankSyncNameMatcher::normalizeText((string) $obj->libelle.' '.(string) $obj->type_label.' '.(string) $obj->type_code);
             $overlap = $this->tokenOverlap($bankText, $targetText);
             if ($overlap >= 2) { $score += 25; $reasons[] = 'Matching tax/contribution terms'; $reasonCodes[] = 'label'; }
             elseif ($overlap === 1) { $score += 12; $reasons[] = 'One matching tax/contribution term'; $reasonCodes[] = 'label_partial'; }
@@ -591,7 +634,7 @@ class BankSyncCandidateMatcher
         $resql = $this->db->query($sql);
         if (!$resql) return $rows;
 
-        $bankText = $this->normalizeText((string) $transaction->counterparty_name.' '.(string) $transaction->reference);
+        $bankText = BankSyncNameMatcher::normalizeText((string) $transaction->counterparty_name.' '.(string) $transaction->reference);
         $vatMarker = $this->hasAnyToken($bankText, array('afa', 'vat'));
         if (!$mapped && !$vatMarker) {
             $this->db->free($resql);
@@ -696,20 +739,6 @@ class BankSyncCandidateMatcher
         return 0;
     }
 
-    private function nameStrength($bankName, $targetName)
-    {
-        $a = $this->normalizeCompanyName($bankName);
-        $b = $this->normalizeCompanyName($targetName);
-        if ($a === '' || $b === '') return 0;
-        $compactA = str_replace(' ', '', $a);
-        $compactB = str_replace(' ', '', $b);
-        if ($a === $b || strpos($a, $b) !== false || strpos($b, $a) !== false) return 2;
-        if (strlen($compactA) >= 4 && strlen($compactB) >= 4 && ($compactA === $compactB || strpos($compactA, $compactB) !== false || strpos($compactB, $compactA) !== false)) return 2;
-        similar_text($a, $b, $percentSpaced);
-        similar_text($compactA, $compactB, $percentCompact);
-        return max($percentSpaced, $percentCompact) >= 72 ? 1 : 0;
-    }
-
     private function tokenOverlap($a, $b)
     {
         $stop = array('nav' => true, 'kft' => true, 'bt' => true, 'zrt' => true, 'ado' => true, 'tax' => true);
@@ -764,39 +793,11 @@ class BankSyncCandidateMatcher
 
     private function normalizeReference($value)
     {
-        return strtoupper(preg_replace('/[^A-Z0-9]/', '', $this->ascii((string) $value)));
+        return strtoupper(preg_replace('/[^A-Z0-9]/', '', BankSyncNameMatcher::ascii((string) $value)));
     }
 
     private function normalizeAccount($value)
     {
-        return strtoupper(preg_replace('/[^A-Z0-9]/', '', (string) $value));
-    }
-
-    private function normalizeCompanyName($value)
-    {
-        $value = $this->normalizeText($value);
-        $parts = array_values(array_filter(explode(' ', $value), function ($part) {
-            return !in_array($part, array('kft', 'bt', 'zrt', 'nyrt', 'kkt', 'ev', 'egyeni', 'vallalkozo'), true);
-        }));
-        return implode(' ', $parts);
-    }
-
-    private function normalizeText($value)
-    {
-        $value = strtolower($this->ascii((string) $value));
-        $value = preg_replace('/[^a-z0-9]+/', ' ', $value);
-        return trim(preg_replace('/\s+/', ' ', $value));
-    }
-
-    private function ascii($value)
-    {
-        if (function_exists('iconv')) {
-            $converted = @iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $value);
-            if ($converted !== false) return $converted;
-        }
-        return strtr((string) $value, array(
-            'á'=>'a','Á'=>'A','é'=>'e','É'=>'E','í'=>'i','Í'=>'I','ó'=>'o','Ó'=>'O','ö'=>'o','Ö'=>'O','ő'=>'o','Ő'=>'O',
-            'ú'=>'u','Ú'=>'U','ü'=>'u','Ü'=>'U','ű'=>'u','Ű'=>'U','ä'=>'a','Ä'=>'A','ß'=>'ss','č'=>'c','Č'=>'C','š'=>'s','Š'=>'S','ž'=>'z','Ž'=>'Z'
-        ));
+        return BankSyncAccountNumber::canonical($value);
     }
 }

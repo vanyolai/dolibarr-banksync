@@ -1,6 +1,9 @@
 <?php
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
+require_once __DIR__.'/banksyncaccountnumber.class.php';
+require_once __DIR__.'/banksyncnamematcher.class.php';
+
 /**
  * Maps destination bank account numbers to Dolibarr social/fiscal contribution types.
  *
@@ -15,6 +18,8 @@ class BankSyncTaxAccountManager
     private $db;
     /** @var int */
     private $entity;
+    /** @var array<int,object>|null */
+    private $activeMappings = null;
 
     public function __construct($db, $entity)
     {
@@ -24,7 +29,7 @@ class BankSyncTaxAccountManager
 
     public static function normalizeAccount($value)
     {
-        return strtoupper((string) preg_replace('/[^A-Za-z0-9]/', '', (string) $value));
+        return BankSyncAccountNumber::normalize($value);
     }
 
     /** @return array<int,object> */
@@ -47,22 +52,13 @@ class BankSyncTaxAccountManager
     /** @return array<int,object> */
     public function getMappingsByAccount($accountNumber)
     {
-        $rows = array();
-        $normalized = self::normalizeAccount($accountNumber);
-        if ($normalized === '') return $rows;
-
-        $sql = 'SELECT m.rowid, m.target_account_number, m.fk_charge_type, m.label, m.active,';
-        $sql .= ' c.code AS type_code, c.libelle AS type_label';
-        $sql .= ' FROM '.$this->db->prefix().'banksync_tax_account_map AS m';
-        $sql .= ' LEFT JOIN '.$this->db->prefix().'c_chargesociales AS c ON c.id = m.fk_charge_type';
-        $sql .= ' WHERE m.entity = '.$this->entity;
-        $sql .= " AND m.target_account_number = '".$this->db->escape($normalized)."'";
-        $sql .= ' AND m.active = 1 ORDER BY c.libelle ASC, m.rowid ASC';
-        $resql = $this->db->query($sql);
-        if (!$resql) throw new RuntimeException($this->db->lasterror());
-        while ($obj = $this->db->fetch_object($resql)) $rows[] = $obj;
-        $this->db->free($resql);
-        return $rows;
+        // Compared in PHP, not SQL: the stored number may be a shorter or IBAN form of the same account.
+        if ($this->activeMappings === null) {
+            $this->activeMappings = array_filter($this->getMappings(), function ($row) { return (int) $row->active === 1; });
+        }
+        return array_values(array_filter($this->activeMappings, function ($row) use ($accountNumber) {
+            return BankSyncAccountNumber::same((string) $row->target_account_number, (string) $accountNumber);
+        }));
     }
 
     /** @return object|null Backward-compatible convenience accessor. */
@@ -109,6 +105,7 @@ class BankSyncTaxAccountManager
             $sql .= ((int) $userId).', '.((int) $userId).')';
         }
         if (!$this->db->query($sql)) throw new RuntimeException($this->db->lasterror());
+        $this->activeMappings = null;
     }
 
     public function delete($rowid)
@@ -116,6 +113,7 @@ class BankSyncTaxAccountManager
         $sql = 'DELETE FROM '.$this->db->prefix().'banksync_tax_account_map';
         $sql .= ' WHERE rowid = '.((int) $rowid).' AND entity = '.$this->entity;
         if (!$this->db->query($sql)) throw new RuntimeException($this->db->lasterror());
+        $this->activeMappings = null;
     }
 
     /** @return array<int,object> */
@@ -183,7 +181,7 @@ class BankSyncTaxAccountManager
     /** @return array<string,bool> */
     private function normalizedTokens($value)
     {
-        $value = $this->ascii((string) $value);
+        $value = BankSyncNameMatcher::ascii((string) $value);
         $value = strtolower((string) preg_replace('/[^A-Za-z0-9]+/', ' ', $value));
         $parts = preg_split('/\s+/', trim($value));
         $tokens = array();
@@ -191,17 +189,5 @@ class BankSyncTaxAccountManager
             foreach ($parts as $part) if ($part !== '') $tokens[$part] = true;
         }
         return $tokens;
-    }
-
-    private function ascii($value)
-    {
-        if (function_exists('iconv')) {
-            $converted = @iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', (string) $value);
-            if ($converted !== false) return $converted;
-        }
-        return strtr((string) $value, array(
-            'á'=>'a','Á'=>'A','é'=>'e','É'=>'E','í'=>'i','Í'=>'I','ó'=>'o','Ó'=>'O','ö'=>'o','Ö'=>'O','ő'=>'o','Ő'=>'O',
-            'ú'=>'u','Ú'=>'U','ü'=>'u','Ü'=>'U','ű'=>'u','Ű'=>'U'
-        ));
     }
 }

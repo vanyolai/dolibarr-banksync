@@ -233,9 +233,14 @@ if (!empty($allocationSummary) && (string) $transaction->bank_event_type !== 'ba
 
 print '<br>'.load_fiche_titre($langs->trans('BankSyncCandidates'), '', 'search');
 if ((string) $transaction->bank_event_type === 'bank_fee') print '<div class="info">'.$langs->trans('BankSyncBankFeeNoBusinessMatch').'</div>';
-elseif (empty($candidates)) print '<div class="opacitymedium">'.$langs->trans('BankSyncNoCandidates').'</div>';
+elseif (empty($candidates)) {
+    $mapped = $matcher->mappedTarget($transaction);
+    if (!$mapped) print '<div class="opacitymedium">'.$langs->trans('BankSyncNoCandidates').'</div>';
+    elseif ($mapped['target_type'] === BankSyncMatchManager::TARGET_VAT) print '<div class="info">'.$langs->trans('BankSyncMappedVatNoOpenTarget').'</div>';
+    else print '<div class="info">'.$langs->trans('BankSyncMappedTaxNoOpenTarget', dol_escape_htmltag($mapped['label'])).'</div>';
+}
 else {
-    print '<div class="div-table-responsive"><table class="noborder centpercent"><tr class="liste_titre"><th>'.$langs->trans('BankSyncMatchTarget').'</th><th>'.$langs->trans('Ref').'</th><th>'.$langs->trans('Label').'</th><th>'.$langs->trans('Date').'</th><th class="right">'.$langs->trans('BankSyncRemainingAmount').'</th><th class="right">'.$langs->trans('BankSyncAllocation').'</th><th class="center">'.$langs->trans('BankSyncConfidence').'</th><th>'.$langs->trans('BankSyncMatchReasons').'</th><th>'.$langs->trans('Status').'</th><th class="right">'.$langs->trans('Action').'</th></tr>';
+    print '<div class="div-table-responsive" style="contain:inline-size"><table class="noborder centpercent"><tr class="liste_titre"><th>'.$langs->trans('BankSyncMatchTarget').'</th><th>'.$langs->trans('Ref').'</th><th>'.$langs->trans('Label').'</th><th>'.$langs->trans('Date').'</th><th class="right">'.$langs->trans('BankSyncRemainingAmount').'</th><th class="right">'.$langs->trans('BankSyncAllocation').'</th><th class="center">'.$langs->trans('BankSyncConfidence').'</th><th>'.$langs->trans('BankSyncMatchReasons').'</th><th>'.$langs->trans('Status').'</th><th class="right">'.$langs->trans('Action').'</th></tr>';
     foreach ($candidates as $candidate) {
         $status = isset($candidate['status']) ? (string) $candidate['status'] : 'suggested'; $confidence = isset($candidate['confidence']) ? (int) $candidate['confidence'] : 0; $cp = banksyncConfidencePresentation($langs, $confidence); $isManual = isset($candidate['match_method']) && (string) $candidate['match_method'] === 'manual';
         print '<tr class="oddeven"><td>'.dol_escape_htmltag(banksyncTargetLabel($langs, (string) $candidate['target_type'])).'</td><td>';
@@ -271,7 +276,7 @@ if ((string) $transaction->bank_event_type !== 'bank_fee') {
     foreach ($types as $type) print '<option value="'.dol_escape_htmltag($type).'"'.($manualType === $type ? ' selected' : '').'>'.dol_escape_htmltag(banksyncTargetLabel($langs, $type)).'</option>';
     print '</select> <input type="text" class="minwidth300" name="manual_q" value="'.dol_escape_htmltag((string) $manualQuery).'" placeholder="'.dol_escape_htmltag($langs->trans('BankSyncManualSearchPlaceholder')).'"> <button type="submit" class="button">'.$langs->trans('Search').'</button></form>';
     if ($manualRequested) {
-        print '<br><div class="div-table-responsive"><table class="noborder centpercent"><tr class="liste_titre"><th>'.$langs->trans('Ref').'</th><th>'.$langs->trans('Label').'</th><th>'.$langs->trans('Date').'</th><th class="right">'.$langs->trans('BankSyncRemainingAmount').'</th><th class="right">'.$langs->trans('Action').'</th></tr>';
+        print '<br><div class="div-table-responsive" style="contain:inline-size"><table class="noborder centpercent"><tr class="liste_titre"><th>'.$langs->trans('Ref').'</th><th>'.$langs->trans('Label').'</th><th>'.$langs->trans('Date').'</th><th class="right">'.$langs->trans('BankSyncRemainingAmount').'</th><th class="right">'.$langs->trans('Action').'</th></tr>';
         if (empty($manualResults)) print '<tr><td colspan="5"><span class="opacitymedium">'.$langs->trans('BankSyncManualNoResults').'</span></td></tr>';
         else foreach ($manualResults as $result) {
             $freeAmount = isset($allocationSummary['remaining_amount']) ? max(0, (float) $allocationSummary['remaining_amount']) : abs((float) $transaction->amount);

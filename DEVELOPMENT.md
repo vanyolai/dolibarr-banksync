@@ -11,7 +11,7 @@ consumer prefix:  htdocs/custom/banksync
 subtree mode:     squashed
 ```
 
-Current production/integration version: **0.6.1**.
+Current production/integration version: **0.6.2**.
 
 ## Architectural model
 
@@ -66,7 +66,7 @@ Important current restrictions intentionally block unsafe posting:
 ## Development rules
 
 - Reconciliation never implies posting.
-- Suggestions, even 100% scores, require explicit confirmation.
+- Suggestions, even 100% scores, require explicit confirmation, except the strict auto-confirm cases in `docs/DECISIONS.md`.
 - Never guess accounting accounts.
 - Posting must use native Dolibarr APIs and preserve an auditable link to the staging transaction.
 - A retry must not double-post.

@@ -1,6 +1,8 @@
 <?php
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
+require_once __DIR__.'/banksyncaccountnumber.class.php';
+
 /**
  * Maps destination bank account numbers to Dolibarr VAT declarations.
  *
@@ -13,6 +15,8 @@ class BankSyncVatAccountManager
     private $db;
     /** @var int */
     private $entity;
+    /** @var array<int,object>|null */
+    private $mappings = null;
 
     public function __construct($db, $entity)
     {
@@ -22,7 +26,7 @@ class BankSyncVatAccountManager
 
     public static function normalizeAccount($value)
     {
-        return strtoupper((string) preg_replace('/[^A-Za-z0-9]/', '', (string) $value));
+        return BankSyncAccountNumber::normalize($value);
     }
 
     /** @return array<int,object> */
@@ -43,18 +47,11 @@ class BankSyncVatAccountManager
     /** @return object|null */
     public function findByAccount($accountNumber)
     {
-        $normalized = self::normalizeAccount($accountNumber);
-        if ($normalized === '') return null;
-        $sql = 'SELECT rowid, target_account_number, label, active';
-        $sql .= ' FROM '.$this->db->prefix().'banksync_vat_account_map';
-        $sql .= ' WHERE entity = '.$this->entity;
-        $sql .= " AND target_account_number = '".$this->db->escape($normalized)."'";
-        $sql .= ' AND active = 1 LIMIT 1';
-        $resql = $this->db->query($sql);
-        if (!$resql) throw new RuntimeException($this->db->lasterror());
-        $obj = $this->db->fetch_object($resql);
-        $this->db->free($resql);
-        return $obj ?: null;
+        if ($this->mappings === null) $this->mappings = $this->getMappings();
+        foreach ($this->mappings as $row) {
+            if ((int) $row->active === 1 && BankSyncAccountNumber::same((string) $row->target_account_number, (string) $accountNumber)) return $row;
+        }
+        return null;
     }
 
     public function save($accountNumber, $label, $userId)
@@ -84,6 +81,7 @@ class BankSyncVatAccountManager
             $sql .= ((int) $userId).', '.((int) $userId).')';
         }
         if (!$this->db->query($sql)) throw new RuntimeException($this->db->lasterror());
+        $this->mappings = null;
     }
 
     public function delete($rowid)
@@ -91,5 +89,6 @@ class BankSyncVatAccountManager
         $sql = 'DELETE FROM '.$this->db->prefix().'banksync_vat_account_map';
         $sql .= ' WHERE rowid = '.((int) $rowid).' AND entity = '.$this->entity;
         if (!$this->db->query($sql)) throw new RuntimeException($this->db->lasterror());
+        $this->mappings = null;
     }
 }

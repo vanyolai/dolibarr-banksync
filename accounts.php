@@ -84,7 +84,7 @@ llxHeader('', $langs->trans('BankSyncAccounts'));
 print load_fiche_titre($langs->trans('BankSyncAccounts'), '', 'bank');
 print '<div class="opacitymedium">'.$langs->trans('BankSyncAccountsHelp').'</div><br>';
 
-print '<div class="div-table-responsive">';
+print '<div class="div-table-responsive" style="contain:inline-size">';
 print '<table class="noborder centpercent">';
 print '<tr class="liste_titre">';
 print '<th>'.$langs->trans('BankSyncProvider').'</th>';

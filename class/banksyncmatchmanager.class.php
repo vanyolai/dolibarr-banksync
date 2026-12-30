@@ -153,7 +153,7 @@ class BankSyncMatchManager
         $target = abs((float) $tx->amount);
         $allocated = (float) $sum->allocated_amount;
         $remaining = $target - $allocated;
-        $tolerance = $this->roundingTolerance((string) $tx->currency);
+        $tolerance = self::roundingTolerance((string) $tx->currency);
         $exact = abs($remaining) <= 0.00001;
         $balanced = abs($remaining) <= $tolerance;
         $roundingDifference = $balanced && !$exact ? $remaining : 0.0;
@@ -226,7 +226,7 @@ class BankSyncMatchManager
         if (!$this->db->query($sql)) throw new RuntimeException($this->db->lasterror());
     }
 
-    private function roundingTolerance($currency)
+    public static function roundingTolerance($currency)
     {
         $currency = strtoupper(trim((string) $currency));
         if ($currency === 'HUF') return 1.0;
