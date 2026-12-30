@@ -15,7 +15,6 @@ class BankSyncNameMatcher
         if ($isCard) {
             $merchant = self::merchantName($bankName);
             if ($merchant !== '' && self::merchantMatches($merchant, $targetName)) return 2;
-            if (self::startsWithFirstWord($merchant, $targetName)) return 1;
             $bankName = $merchant;
         }
         $a = self::normalizeCompanyName($bankName);
@@ -23,11 +22,13 @@ class BankSyncNameMatcher
         if ($a === '' || $b === '') return 0;
         $compactA = str_replace(' ', '', $a);
         $compactB = str_replace(' ', '', $b);
-        if ($a === $b || strpos($a, $b) !== false || strpos($b, $a) !== false) return 2;
+        // Below four letters only whole words count: "mol" is not in "molnar".
+        if (strpos(' '.$a.' ', ' '.$b.' ') !== false || strpos(' '.$b.' ', ' '.$a.' ') !== false) return 2;
         if (strlen($compactA) >= 4 && strlen($compactB) >= 4 && (strpos($compactA, $compactB) !== false || strpos($compactB, $compactA) !== false)) return 2;
         similar_text($a, $b, $percentSpaced);
         similar_text($compactA, $compactB, $percentCompact);
-        return max($percentSpaced, $percentCompact) >= 72 ? 1 : 0;
+        if (max($percentSpaced, $percentCompact) >= 72) return 1;
+        return $isCard && self::startsWithFirstWord($bankName, $targetName) ? 1 : 0;
     }
 
     /** Merchant part of a card counterparty: "SIMPLEP*RIEL.HU" -> "RIEL". */
@@ -38,6 +39,12 @@ class BankSyncNameMatcher
         // which still starts with the shortened form.
         if (preg_match('/^(?:www\.)?([a-z0-9][a-z0-9-]*)\.(?:hu|eu|com|net|org|shop|store)$/i', $name, $m)) return $m[1];
         return $name;
+    }
+
+    /** Name without the shop number and what follows it: "MOL 25055 sz. toltoall" -> "mol". Empty without a number. */
+    public static function chainName($merchant)
+    {
+        return preg_match('/^([a-z][a-z ]*?) [a-z]*[0-9]/', self::normalizeText($merchant), $m) ? trim($m[1]) : '';
     }
 
     /**
@@ -62,8 +69,10 @@ class BankSyncNameMatcher
         $words = explode(' ', self::normalizeCompanyName($targetName));
         // Everyday first words say nothing about the company.
         $common = array('auto', 'buda', 'budapest', 'elso', 'euro', 'europa', 'global', 'haza', 'hazai', 'hungaria', 'hungary', 'inter', 'magyar', 'online', 'pest', 'super', 'szuper', 'uzlet');
-        if (strlen($words[0]) < 4 || in_array($words[0], $common, true)) return false;
-        return strpos(str_replace(' ', '', self::normalizeCompanyName($merchant)), $words[0]) === 0;
+        if (strlen($words[0]) < 3 || in_array($words[0], $common, true)) return false;
+        // "MOL 25055 sz. toltoall": as a separate word, three letters are enough.
+        if (explode(' ', self::normalizeCompanyName($merchant))[0] === $words[0]) return true;
+        return strlen($words[0]) >= 4 && strpos(str_replace(' ', '', self::normalizeCompanyName($merchant)), $words[0]) === 0;
     }
 
     public static function normalizeCompanyName($value)

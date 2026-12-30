@@ -55,8 +55,9 @@ Notes:
 - Manual reconciliation is always available even when the automatic matcher produces no candidate.
 - Card transactions require merchant-aware matching because provider merchant text often differs from the legal Dolibarr partner name and card rows do not expose a usable partner IBAN.
 - Payment gateways put their own prefix before the merchant (`SIMPLEP*powerbizt`, `SIMPLEP*RIEL.HU`). The prefix and a web-address ending are dropped, and the rest is compared with the partner name from the start of any word, because the merchant text is often cut off.
-- A card merchant that starts with the partner's first word (`SIMPLEP*anrodiszlec` and ANRO Épületdíszítés) counts as a similar name: it raises the score, but never confirms a match by itself. Words under four letters and everyday ones such as `auto` or `magyar` do not count.
+- A card merchant that starts with the partner's first word (`SIMPLEP*anrodiszlec` and ANRO Épületdíszítés) counts as a similar name: it raises the score, but never confirms a match by itself. A separate first word may be three letters long (`MOL 25055 sz. toltoall`). Shorter words and everyday ones such as `auto` or `magyar` do not count.
 - Earlier decisions identify a partner whose bank name differs from its company name (`VASUDVAR` and ZM-ÉP Kft.). The evidence is the confirmed and posted invoice matches of the same counterparty name, or of the same account for transfers.
+  - Shops of a chain differ only in their number, so for cards the name before the first number counts as well (`MOL 25055 …` and `MOL 31002 …`). Where the shops belong to different companies, this only raises the score.
   - One earlier match, or a name that led to several partners, counts as a similar name: a higher score, no automatic confirmation.
   - Two or more matches, all with the same partner, count as a partner-name match, so the auto-confirm rules above apply with all their other conditions.
   - A match that was confirmed automatically on such evidence is marked `auto-confirm:learned:` and never serves as evidence itself, so one mistake cannot confirm the next. Rejecting a match takes its evidence away.

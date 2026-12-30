@@ -970,7 +970,13 @@ class BankSyncCandidateMatcher
         $keys = array();
         $isCard = (string) $transaction->bank_event_type === 'card';
         $name = (string) $transaction->counterparty_name;
-        $name = str_replace(' ', '', BankSyncNameMatcher::normalizeCompanyName($isCard ? BankSyncNameMatcher::merchantName($name) : $name));
+        if ($isCard) {
+            $name = BankSyncNameMatcher::merchantName($name);
+            // Every shop of a chain has its own number, but usually the same company behind it.
+            $chain = str_replace(' ', '', BankSyncNameMatcher::chainName($name));
+            if (strlen($chain) >= 3) $keys[] = 'chain:'.$chain;
+        }
+        $name = str_replace(' ', '', BankSyncNameMatcher::normalizeCompanyName($name));
         if (strlen($name) >= 3) $keys[] = 'name:'.$name;
         // Card rows carry a card identifier in the account field.
         $account = $isCard ? '' : $this->normalizeAccount((string) $transaction->counterparty_account);

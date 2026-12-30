@@ -16,6 +16,8 @@ $cases = array(
     array('DSC Hungária Kft.', 'DSC Hungária Kft.', false, 2),
     array('Riel Elektronikai Kft.', 'RIEL Elektronikai Korlátolt Felelősségű Társaság', false, 2),
     array('SIMPLEP*anrodiszlec', 'ANRO Épületdíszítés Kft.', true, 1),
+    array('MOL 25055 sz. toltoall', 'MOL MAGYAR OLAJ- ÉS GÁZIPARI NYILVÁNOSAN MŰKÖDŐ RÉSZVÉNYTÁRSASÁG ÁLTAL KÉPVISELT CSOPORTOS ÁFA', true, 1),
+    array('MOLNAR PEKSEG', 'MOL Nyrt.', true, 0),
     array('SIMPLEP*autoszerviz', 'Autó Alkatrész Kft.', true, 0),
     array('anrodiszlec', 'ANRO Épületdíszítés Kft.', false, 0),
     array('Alfa Kft.', 'Korlátolt Felelősségű Társaság', false, 0),
@@ -30,6 +32,11 @@ foreach (array('C.UTF-8', 'C') as $locale) {
         fwrite(STDERR, $locale.': '.$case[0].' <-> '.$case[1].': expected '.$case[3].', got '.$actual."\n");
         $failures++;
     }
+}
+foreach (array('MOL 25055 sz. toltoall' => 'mol', 'TESCO EXPRESS 41040' => 'tesco express', 'VASUDVAR' => '', '4IG' => '') as $merchant => $chain) {
+    if (BankSyncNameMatcher::chainName((string) $merchant) === $chain) continue;
+    fwrite(STDERR, 'chainName '.$merchant.': got '.BankSyncNameMatcher::chainName((string) $merchant)."\n");
+    $failures++;
 }
 if ($failures) exit(1);
 echo "BankSync name matcher smoke test passed.\n";
