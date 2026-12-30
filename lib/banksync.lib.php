@@ -88,11 +88,12 @@ function banksyncListUrl($page, array $filters)
     return dol_buildpath('/banksync/transactions.php', 1).'?'.http_build_query($params);
 }
 
-function banksyncEncodeReturnState($page, $row, array $filters)
+function banksyncEncodeReturnState($page, $row, array $filters, $position = 0)
 {
     $payload = json_encode(array(
         'page' => max(0, (int) $page),
         'row' => max(0, (int) $row),
+        'pos' => max(0, (int) $position),
         'filters' => banksyncNormalizeReturnFilters($filters),
     ));
     return rtrim(strtr(base64_encode($payload), '+/', '-_'), '=');
@@ -114,4 +115,18 @@ function banksyncTargetFilters()
 function banksyncSortFields()
 {
     return array('t.booking_date', 't.bank_event_type', 't.transaction_code', 't.counterparty_name', 't.reference', 'ba.label', 't.amount', 't.status');
+}
+
+/** List URL that leads back to the row a review page was opened from. */
+function banksyncReturnToListUrl($returnState)
+{
+    $encoded = strtr(trim((string) $returnState), '-_', '+/');
+    $decoded = base64_decode($encoded.str_repeat('=', (4 - strlen($encoded) % 4) % 4), true);
+    $state = $decoded ? json_decode($decoded, true) : null;
+    if (!is_array($state)) return banksyncListUrl(0, array());
+    $url = banksyncListUrl(isset($state['page']) ? max(0, (int) $state['page']) : 0, isset($state['filters']) && is_array($state['filters']) ? $state['filters'] : array());
+    $row = isset($state['row']) ? max(0, (int) $state['row']) : 0;
+    if ($row <= 0) return $url;
+    // The position stands in for the row when it no longer fits the filters, e.g. after confirming it.
+    return $url.'&return_row='.$row.'&return_pos='.(isset($state['pos']) ? max(0, (int) $state['pos']) : 0).'#banksync-tx-'.$row;
 }
