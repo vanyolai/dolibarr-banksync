@@ -123,6 +123,6 @@ Notes:
 - The restored transaction-list state must include active filters as well as pagination and row position.
 - Batch candidate scanning must preserve the current transaction-list page and active filters.
 - The transaction list uses Dolibarr's own list layout (`print_barre_liste`, filters in the column headers, sortable titles), not a custom one.
-- Transaction-list filtering should cover at least booking-date range, bank-event type, transaction code, counterparty, bank reference, direction (all expenses / all income) and reconciliation status.
+- Transaction-list filtering should cover at least booking-date range, bank-event type, transaction code, counterparty, bank reference, direction (all expenses / all income), kind of reconciliation (as shown in the list) and reconciliation status.
 - Posting preview is available for reconciled (`matched`) transactions and remains a separate step from reconciliation state.
 - After posting, the preview remains an audit view and links to the created native Dolibarr object; the posting action is no longer offered.

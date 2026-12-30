@@ -283,3 +283,4 @@ BankSyncAutoBlocker_confirmed_elsewhere=Nincs automatikusan jóváhagyva: ez a s
 BankSyncAutoBlocker_other_invoice=Nincs automatikusan jóváhagyva: egy másik nyitott számla is illik erre a fizetésre.
 BankSyncAutoBlocker_other_reference=Nincs automatikusan jóváhagyva: a közlemény a partner egy másik számláját nevezi meg.
 BankSyncAutoBlockerOpenOther=Másik tétel megnyitása
+BankSyncTargetTaxes=Adók
