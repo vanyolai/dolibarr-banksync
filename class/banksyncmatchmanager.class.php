@@ -274,6 +274,15 @@ class BankSyncMatchManager
         return strtoupper((string) $conf->currency) === 'HUF' && abs((float) $amount) > 0.00001 && abs((float) $amount) < 0.99999;
     }
 
+    /**
+     * A card purchase in Hungary is normally in whole forints, so a fraction suggests that the
+     * bank converted another currency. The BinX statement does not say so itself.
+     */
+    public static function isLikelyForeignPurchase($transaction)
+    {
+        return (string) $transaction->bank_event_type === 'card' && strtoupper((string) $transaction->currency) === 'HUF' && !self::isWhole($transaction->amount);
+    }
+
     private static function isWhole($amount)
     {
         return abs((float) $amount - round((float) $amount)) <= 0.00001;

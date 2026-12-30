@@ -120,6 +120,7 @@ BankSyncFindCandidates=Find candidates
 BankSyncRefreshCandidates=Refresh candidates
 BankSyncTransactionsScanned=Candidate search completed for %s transaction(s).
 BankSyncCandidateSearchFailed=Candidate search failed: %s
+BankSyncLikelyForeignPurchase=Probably a purchase in a foreign currency: the card amount has a fraction of a forint, so the bank converted it. The invoice of a foreign seller is not in the NAV download and has to be recorded by hand as a supplier invoice.
 BankSyncNoCandidates=No sufficiently strong Dolibarr match candidate was found.
 BankSyncMappedVatNoOpenTarget=The destination account is configured as a VAT account, but Dolibarr has no unpaid VAT declaration near this date. Create the declaration, then search for candidates again.
 BankSyncMappedTaxNoOpenTarget=The destination account is configured (%s), but Dolibarr has no unpaid contribution of this type due near this date. Create it, then search for candidates again.

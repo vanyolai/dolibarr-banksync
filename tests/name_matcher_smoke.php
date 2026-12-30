@@ -17,6 +17,8 @@ $cases = array(
     array('Riel Elektronikai Kft.', 'RIEL Elektronikai Korlátolt Felelősségű Társaság', false, 2),
     array('SIMPLEP*anrodiszlec', 'ANRO Épületdíszítés Kft.', true, 1),
     array('MOL 25055 sz. toltoall', 'MOL MAGYAR OLAJ- ÉS GÁZIPARI NYILVÁNOSAN MŰKÖDŐ RÉSZVÉNYTÁRSASÁG ÁLTAL KÉPVISELT CSOPORTOS ÁFA', true, 1),
+    array('Mol*OrderNr 3387037', 'MOL Nyrt.', true, 0),
+    array('Mol*Voltus GmbH', 'Voltus GmbH', true, 2),
     array('MOLNAR PEKSEG', 'MOL Nyrt.', true, 0),
     array('SIMPLEP*autoszerviz', 'Autó Alkatrész Kft.', true, 0),
     array('anrodiszlec', 'ANRO Épületdíszítés Kft.', false, 0),

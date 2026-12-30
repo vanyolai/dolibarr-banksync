@@ -120,6 +120,7 @@ BankSyncFindCandidates=Jelöltek keresése
 BankSyncRefreshCandidates=Jelöltek újrakeresése
 BankSyncTransactionsScanned=%s tranzakcióhoz lefutott a jelöltkeresés.
 BankSyncCandidateSearchFailed=A jelöltkeresés sikertelen: %s
+BankSyncLikelyForeignPurchase=Valószínűleg devizás vásárlás: a kártyás összeg filléres, tehát a bank átváltotta. A külföldi eladó számlája nem töltődik le a NAV-ból, ezért kézzel kell rögzíteni szállítói számlaként.
 BankSyncNoCandidates=Nem találtunk kellően erős Dolibarr egyezési jelöltet.
 BankSyncMappedVatNoOpenTarget=A célszámla be van állítva ÁFA-számlaként, de a Dolibarrban nincs hozzá közeli dátumú, még ki nem fizetett ÁFA-nyilatkozat. Rögzítsd a nyilatkozatot, majd keresd újra a jelölteket.
 BankSyncMappedTaxNoOpenTarget=A célszámla be van állítva (%s), de a Dolibarrban nincs ilyen típusú, közeli esedékességű, még ki nem fizetett adó/járulék tétel. Rögzítsd a tételt, majd keresd újra a jelölteket.

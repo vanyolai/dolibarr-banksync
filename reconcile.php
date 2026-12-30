@@ -227,6 +227,7 @@ if (!empty($allocationSummary) && (string) $transaction->bank_event_type !== 'ba
 }
 
 print '<br>'.load_fiche_titre($langs->trans('BankSyncCandidates'), '', 'search');
+if (empty($allocationSummary['balanced']) && BankSyncMatchManager::isLikelyForeignPurchase($transaction)) print '<div class="info">'.$langs->trans('BankSyncLikelyForeignPurchase').'</div>';
 if ((string) $transaction->bank_event_type === 'bank_fee') print '<div class="info">'.$langs->trans('BankSyncBankFeeNoBusinessMatch').'</div>';
 elseif (empty($candidates)) {
     $mapped = $matcher->mappedTarget($transaction);
