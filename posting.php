@@ -8,6 +8,7 @@ if (!$res && file_exists('../../main.inc.php')) $res = @include '../../main.inc.
 if (!$res && file_exists('../../../main.inc.php')) $res = @include '../../../main.inc.php';
 if (!$res) die('Include of main fails');
 
+require_once __DIR__.'/lib/banksync.lib.php';
 require_once __DIR__.'/class/banksyncschema.class.php';
 require_once __DIR__.'/class/banksynccandidatematcher.class.php';
 require_once __DIR__.'/class/banksyncpostingservice.class.php';
@@ -152,7 +153,7 @@ if ($alreadyPosted) {
 }
 
 print '<table class="border centpercent">';
-print '<tr><td class="titlefield">'.$langs->trans('BankSyncBookingDate').'</td><td>'.dol_escape_htmltag((string) $preview['booking_date']).'</td></tr>';
+print '<tr><td class="titlefield">'.$langs->trans('BankSyncBookingDate').'</td><td>'.dol_escape_htmltag(banksyncDateLabel((string) $preview['booking_date'])).'</td></tr>';
 print '<tr><td>'.$langs->trans('BankSyncBankEventType').'</td><td>'.dol_escape_htmltag($langs->trans('BankSyncEventType_'.(string) $transaction->bank_event_type)).'</td></tr>';
 print '<tr><td>'.$langs->trans('BankSyncCounterparty').'</td><td>'.dol_escape_htmltag((string) $preview['counterparty']).'</td></tr>';
 print '<tr><td>'.$langs->trans('BankSyncReference').'</td><td>'.dol_escape_htmltag((string) $preview['reference']).'</td></tr>';
@@ -186,7 +187,7 @@ if (!empty($preview['warnings'])) {
     foreach (array_unique($preview['warnings']) as $message) print '<div>'.dol_escape_htmltag(banksyncPostingMessage($langs, $message)).'</div>';
     if (!empty($preview['transfer_existing_line'])) {
         $line = $preview['transfer_existing_line'];
-        print '<div><a href="'.dol_buildpath('/compta/bank/line.php?rowid='.(int) $line['line_id'], 1).'">'.$langs->trans('BankSyncPostingBankLine').' #'.((int) $line['line_id']).'</a> ('.dol_escape_htmltag((string) $line['date']).')</div>';
+        print '<div><a href="'.dol_buildpath('/compta/bank/line.php?rowid='.(int) $line['line_id'], 1).'">'.$langs->trans('BankSyncPostingBankLine').' #'.((int) $line['line_id']).'</a> ('.dol_escape_htmltag(banksyncDateLabel((string) $line['date'])).')</div>';
     }
     print '</div>';
 }

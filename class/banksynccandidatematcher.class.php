@@ -140,10 +140,10 @@ class BankSyncCandidateMatcher
             foreach ($deduped as $candidate) {
                 $key = (string) $candidate['target_type'].':'.(int) $candidate['target_id'];
                 if (isset($preservedDecisions[$key]) && $preservedDecisions[$key] === 'rejected') continue;
-                $isCardMatch = $this->isUnambiguousCardCandidate($transaction, $candidate, $candidates, $preservedDecisions);
-                if (!$isCardMatch && !$this->isAutoConfirmableInvoiceCandidate($candidate)) continue;
+                $isUniqueMatch = $this->isUnambiguousPaymentCandidate($transaction, $candidate, $candidates, $preservedDecisions);
+                if (!$isUniqueMatch && !$this->isAutoConfirmableInvoiceCandidate($candidate)) continue;
                 if ($this->isConfirmedElsewhere((int) $transactionId, $candidate)) continue;
-                $candidate['auto_method'] = $isCardMatch ? 'auto-confirm:card-merchant+exact-amount+date'
+                $candidate['auto_method'] = $isUniqueMatch ? 'auto-confirm:unique-partner+exact-amount+date'
                     : (in_array('amount', $candidate['reason_codes'], true) ? 'auto-confirm:exact-amount+reference+identity' : 'auto-confirm:rounded-amount+reference+identity');
                 if ($autoConfirmCandidate !== null) {
                     $autoConfirmCandidate = false;
@@ -231,12 +231,13 @@ class BankSyncCandidateMatcher
     }
 
     /**
-     * Card rows never carry an invoice number, so the merchant, the exact amount and a close
-     * date identify the invoice, provided no second invoice or second payment fits as well.
+     * Card rows never carry an invoice number, and transfers may carry another one (order,
+     * pro forma). The partner, the exact amount and a close date still identify a supplier
+     * invoice, provided no second invoice or second payment fits as well.
      */
-    private function isUnambiguousCardCandidate($transaction, array $candidate, array $allCandidates, array $decisions)
+    private function isUnambiguousPaymentCandidate($transaction, array $candidate, array $allCandidates, array $decisions)
     {
-        if ((string) $transaction->bank_event_type !== 'card') return false;
+        if (!in_array((string) $transaction->bank_event_type, array('card', 'transfer'), true)) return false;
         if ((string) $candidate['target_type'] !== BankSyncMatchManager::TARGET_SUPPLIER_INVOICE) return false;
         if (array_diff(array('amount', 'partner', 'date'), $candidate['reason_codes'])) return false;
 
@@ -244,13 +245,15 @@ class BankSyncCandidateMatcher
             $key = (string) $other['target_type'].':'.(int) $other['target_id'];
             if ($key === (string) $candidate['target_type'].':'.(int) $candidate['target_id']) continue;
             if (isset($decisions[$key]) && $decisions[$key] === 'rejected') continue;
-            if (!array_diff(array('amount', 'partner'), $other['reason_codes'])) return false;
+            if (!array_diff(array('amount', 'partner'), $other['reason_codes']) || in_array('reference', $other['reason_codes'], true)) return false;
         }
+
+        if ($this->namesAnotherInvoice($transaction, $candidate)) return false;
 
         $date = substr((string) $candidate['date'], 0, 10);
         $sql = 'SELECT COUNT(*) AS nb FROM '.$this->db->prefix().'banksync_transaction';
         $sql .= ' WHERE entity = '.$this->entity.' AND rowid <> '.((int) $transaction->rowid);
-        $sql .= " AND bank_event_type = 'card' AND status = 'new'";
+        $sql .= " AND bank_event_type = '".$this->db->escape((string) $transaction->bank_event_type)."' AND status = 'new'";
         $sql .= " AND counterparty_name = '".$this->db->escape((string) $transaction->counterparty_name)."'";
         $sql .= ' AND ABS(amount - ('.((float) $transaction->amount).')) <= 0.5';
         $sql .= $this->dateFilter('booking_date', $date, 14, 14);
@@ -259,6 +262,22 @@ class BankSyncCandidateMatcher
         $obj = $this->db->fetch_object($resql);
         $this->db->free($resql);
         return (int) $obj->nb === 0;
+    }
+
+    /** The bank reference holds the number of a different invoice of this supplier, paid or not. */
+    private function namesAnotherInvoice($transaction, array $candidate)
+    {
+        $reference = (string) $transaction->reference;
+        if ($this->normalizeReference($reference) === '' || in_array('reference', $candidate['reason_codes'], true)) return false;
+        $sql = 'SELECT ref_supplier FROM '.$this->db->prefix().'facture_fourn';
+        $sql .= ' WHERE entity = '.$this->entity.' AND fk_soc = '.((int) $candidate['partner_id']).' AND rowid <> '.((int) $candidate['target_id']);
+        $sql .= $this->dateFilter('datef', (string) $transaction->booking_date, 365, 45);
+        $resql = $this->db->query($sql);
+        if (!$resql) throw new RuntimeException($this->db->lasterror());
+        $found = false;
+        while (!$found && ($obj = $this->db->fetch_object($resql))) $found = $this->referenceStrength($reference, array($obj->ref_supplier)) === 2;
+        $this->db->free($resql);
+        return $found;
     }
 
     /** An invoice already confirmed for another, not yet posted payment is not free to take. */

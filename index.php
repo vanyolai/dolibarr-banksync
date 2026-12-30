@@ -18,6 +18,7 @@ if (!$res) {
     die('Include of main fails');
 }
 
+require_once __DIR__.'/lib/banksync.lib.php';
 require_once __DIR__.'/class/banksyncschema.class.php';
 
 $langs->load('banksync@banksync');
@@ -142,7 +143,7 @@ if ($resql) {
         print '<td>'.dol_escape_htmltag($obj->source_filename).'</td>';
         print '<td>'.dol_escape_htmltag($obj->account_number).' ('.dol_escape_htmltag($obj->currency).')</td>';
         print '<td>'.(!empty($obj->fk_bank_account) ? dol_escape_htmltag($obj->bank_account_label) : '<a href="'.dol_buildpath('/banksync/accounts.php', 1).'?mainmenu=bank&leftmenu=banksync_accounts" class="error">'.$langs->trans('BankSyncUnmapped').'</a>').'</td>';
-        print '<td>'.dol_escape_htmltag((string) $obj->period_start).' - '.dol_escape_htmltag((string) $obj->period_end).'</td>';
+        print '<td>'.dol_escape_htmltag(banksyncDateLabel((string) $obj->period_start)).' - '.dol_escape_htmltag(banksyncDateLabel((string) $obj->period_end)).'</td>';
         print '<td class="right">'.((int) $obj->imported_count).' / '.((int) $obj->transaction_count).'</td>';
         print '<td class="right">'.((int) $obj->skipped_count).'</td>';
         print '</tr>';

@@ -10,6 +10,8 @@ if (!$res && file_exists('../../main.inc.php')) $res = @include '../../main.inc.
 if (!$res && file_exists('../../../main.inc.php')) $res = @include '../../../main.inc.php';
 if (!$res) die('Include of main fails');
 
+require_once DOL_DOCUMENT_ROOT.'/core/class/html.form.class.php';
+require_once __DIR__.'/lib/banksync.lib.php';
 require_once __DIR__.'/class/banksyncschema.class.php';
 require_once __DIR__.'/class/banksynccandidatematcher.class.php';
 
@@ -36,6 +38,14 @@ function banksyncAllowedStatuses()
 function banksyncFilterKeys()
 {
     return array('filter_date_from', 'filter_date_to', 'filter_event_type', 'filter_code', 'filter_counterparty', 'filter_reference', 'filter_status');
+}
+
+/** Date filter as YYYY-MM-DD, either from the date picker's day/month/year fields or from a list link. */
+function banksyncDateFilterInput($name)
+{
+    if (!GETPOSTISSET($name.'year')) return GETPOST($name, 'alphanohtml');
+    $year = GETPOSTINT($name.'year');
+    return $year > 0 ? sprintf('%04d-%02d-%02d', $year, GETPOSTINT($name.'month'), GETPOSTINT($name.'day')) : '';
 }
 
 function banksyncNormalizeReturnFilters($filters)
@@ -159,8 +169,8 @@ $entity = (int) $conf->entity;
 $action = GETPOST('action', 'aZ09');
 
 $filters = banksyncNormalizeReturnFilters(array(
-    'filter_date_from' => GETPOST('filter_date_from', 'alphanohtml'),
-    'filter_date_to' => GETPOST('filter_date_to', 'alphanohtml'),
+    'filter_date_from' => banksyncDateFilterInput('filter_date_from'),
+    'filter_date_to' => banksyncDateFilterInput('filter_date_to'),
     'filter_event_type' => GETPOST('filter_event_type', 'alpha'),
     'filter_code' => GETPOST('filter_code', 'alphanohtml'),
     'filter_counterparty' => GETPOST('filter_counterparty', 'alphanohtml'),
@@ -235,8 +245,11 @@ print '<input type="hidden" name="mainmenu" value="bank"><input type="hidden" na
 print '<table class="noborder centpercent" style="margin-bottom:12px">';
 print '<tr class="liste_titre"><th>'.$langs->trans('BankSyncFilters').'</th></tr>';
 print '<tr class="oddeven"><td><div style="display:flex;flex-wrap:wrap;gap:8px 16px;align-items:flex-end">';
-print '<label>'.$langs->trans('BankSyncDateFrom').'<br><input type="date" name="filter_date_from" value="'.dol_escape_htmltag(isset($filters['filter_date_from']) ? $filters['filter_date_from'] : '').'"></label>';
-print '<label>'.$langs->trans('BankSyncDateTo').'<br><input type="date" name="filter_date_to" value="'.dol_escape_htmltag(isset($filters['filter_date_to']) ? $filters['filter_date_to'] : '').'"></label>';
+$form = new Form($db);
+foreach (array('filter_date_from' => 'BankSyncDateFrom', 'filter_date_to' => 'BankSyncDateTo') as $name => $labelKey) {
+    $selected = !empty($filters[$name]) ? $db->jdate($filters[$name]) : '';
+    print '<div class="nowrap">'.$langs->trans($labelKey).'<br>'.$form->selectDate($selected, $name, 0, 0, 1, '', 1, 0).'</div>';
+}
 print '<label>'.$langs->trans('BankSyncBankEventType').'<br><select name="filter_event_type" class="flat"><option value="">'.$langs->trans('BankSyncAll').'</option>';
 foreach (banksyncAllowedEventTypes() as $type) {
     $selected = isset($filters['filter_event_type']) && $filters['filter_event_type'] === $type ? ' selected' : '';
@@ -267,7 +280,7 @@ $num = 0;
 if ($resql) {
     while ($obj = $db->fetch_object($resql)) {
         $num++;
-        print '<tr id="banksync-tx-'.(int) $obj->rowid.'" class="oddeven"><td class="nowrap">'.dol_escape_htmltag((string) $obj->booking_date).'</td><td>';
+        print '<tr id="banksync-tx-'.(int) $obj->rowid.'" class="oddeven"><td class="nowrap">'.dol_escape_htmltag(banksyncDateLabel((string) $obj->booking_date)).'</td><td>';
         $eventType = !empty($obj->bank_event_type) ? $obj->bank_event_type : 'other';
         print dol_escape_htmltag($langs->trans('BankSyncEventType_'.$eventType));
         if (!empty($obj->dolibarr_payment_code)) print '<br><span class="opacitymedium small">'.dol_escape_htmltag($obj->dolibarr_payment_code).'</span>';

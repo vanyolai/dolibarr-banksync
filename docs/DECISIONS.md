@@ -43,7 +43,7 @@ Notes:
   - the transaction has no already confirmed/posted allocation;
   - the invoice is not already confirmed for another bank transaction;
   - the candidate has not previously been explicitly rejected by a user.
-- Card payments carry no invoice reference. A supplier-invoice candidate of a card payment may be auto-confirmed without it when the amount is exact, the merchant name is a strong match, the dates are at most 14 days apart, and there is neither a second open invoice of a matching partner with that amount nor a second open card payment of the same merchant and amount near the invoice date.
+- Card payments carry no invoice reference, and transfers may carry an order or pro forma number. A supplier-invoice candidate may be auto-confirmed without its reference when the amount is exact, the partner name is a strong match, the dates are at most 14 days apart, and nothing else fits: no second open invoice of a matching partner with that amount, no second open payment of the same name and amount near the invoice date, and no number of another invoice of that supplier in the bank reference. Incoming payments always need the reference.
 - Human rejection is sticky: automatic matching must never overwrite a preserved rejected decision for the same target.
 - Salary, social-contribution/tax, card matches outside the rule above, partial-reference matches and other heuristic candidates remain advisory even if their accumulated score reaches `100%`.
 - Automatic reconciliation confirmation does **not** mean automatic Dolibarr posting. Native posting always remains a separate preview -> explicit confirmation workflow.
@@ -53,7 +53,7 @@ Notes:
 - Manual reconciliation is always available even when the automatic matcher produces no candidate.
 - Card transactions require merchant-aware matching because provider merchant text often differs from the legal Dolibarr partner name and card rows do not expose a usable partner IBAN.
 - Payment gateways put their own prefix before the merchant (`SIMPLEP*powerbizt`, `SIMPLEP*RIEL.HU`). The prefix and a web-address ending are dropped, and the rest is compared with the partner name from the start of any word, because the merchant text is often cut off.
-- A transfer to a clearly identified partner gets a higher score when exactly one of the partner's open invoices has that amount. It remains advisory without the invoice reference.
+- A transfer to a clearly identified partner gets a higher score when exactly one of the partner's open invoices has that amount. The score alone never confirms it; the auto-confirm rules above decide.
 - Bank account numbers are compared in one canonical form: the 16-digit, 24-digit and IBAN spellings of a Hungarian account are the same account.
 - A configured tax/VAT destination account only identifies the domain. A candidate still needs an unpaid native contribution or VAT declaration; when none exists, the reconciliation page says so.
 - For card transactions, a strong normalized merchant-name <-> partner-name match is sufficient to surface open supplier invoices as candidates even when amount/reference/date evidence is weak. Such candidates remain advisory and must still be confirmed manually unless they independently satisfy the strict invoice auto-confirm rules above.
@@ -113,6 +113,7 @@ Notes:
 
 ## UX principles
 
+- Dates are shown with `dol_print_date`, so they follow the translation keys (`FormatDateShort`) and their overrides. No date format is hard-coded.
 - `100%` candidates are visually highlighted as **Certain match**. Only candidates satisfying the auto-confirm policy above are automatically confirmed; all other `100%` candidates remain suggestions.
 - Lower-confidence candidates are visually distinguished as Strong / Possible / Weak.
 - Manual matches are shown as **Manual**, not as `0%` confidence.
