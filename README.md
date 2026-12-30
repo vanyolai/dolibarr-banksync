@@ -294,6 +294,7 @@ Smoke tests that do not require a Dolibarr runtime:
 php tests/binx_parser_smoke.php
 php tests/classifier_smoke.php
 php tests/name_matcher_smoke.php
+php tests/account_number_smoke.php
 ```
 
 GitHub Actions also runs `php -l` against every PHP file on pushes and pull requests.

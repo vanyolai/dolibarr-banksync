@@ -262,6 +262,7 @@ print banksyncCompactPagination($langs, $page, $totalPages, $totalRows, $filters
 print '<div class="div-table-responsive" style="contain:inline-size"><table class="noborder centpercent">';
 print '<tr class="liste_titre"><th>'.$langs->trans('BankSyncBookingDate').'</th><th>'.$langs->trans('BankSyncBankEventType').'</th><th>'.$langs->trans('BankSyncTransactionCode').'</th><th>'.$langs->trans('BankSyncCounterparty').'</th><th>'.$langs->trans('BankSyncReference').'</th><th>'.$langs->trans('BankSyncDolibarrBankAccount').'</th><th class="right">'.$langs->trans('Amount').'</th><th>'.$langs->trans('BankSyncReconciliation').'</th><th>'.$langs->trans('Status').'</th></tr>';
 
+$listMatcher = new BankSyncCandidateMatcher($db, $entity);
 $num = 0;
 if ($resql) {
     while ($obj = $db->fetch_object($resql)) {
@@ -310,6 +311,8 @@ if ($resql) {
             }
             print '<br><a class="small" onclick="'.dol_escape_htmltag($rememberReturn).'" href="'.dol_escape_htmltag($reconcileUrl).'">'.$langs->trans('BankSyncReview').'</a>';
         } else {
+            $mapped = $listMatcher->mappedTarget($obj);
+            if ($mapped) print '<span class="badge badge-status0" style="white-space:normal">'.dol_escape_htmltag($langs->trans('BankSyncTarget_'.$mapped['target_type'])).'</span><br>';
             print '<a onclick="'.dol_escape_htmltag($rememberReturn).'" href="'.dol_escape_htmltag($reconcileUrl).'">'.$langs->trans('BankSyncFindCandidates').'</a>';
         }
         print '</td><td>';

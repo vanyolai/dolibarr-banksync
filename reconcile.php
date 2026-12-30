@@ -233,7 +233,12 @@ if (!empty($allocationSummary) && (string) $transaction->bank_event_type !== 'ba
 
 print '<br>'.load_fiche_titre($langs->trans('BankSyncCandidates'), '', 'search');
 if ((string) $transaction->bank_event_type === 'bank_fee') print '<div class="info">'.$langs->trans('BankSyncBankFeeNoBusinessMatch').'</div>';
-elseif (empty($candidates)) print '<div class="opacitymedium">'.$langs->trans('BankSyncNoCandidates').'</div>';
+elseif (empty($candidates)) {
+    $mapped = $matcher->mappedTarget($transaction);
+    if (!$mapped) print '<div class="opacitymedium">'.$langs->trans('BankSyncNoCandidates').'</div>';
+    elseif ($mapped['target_type'] === BankSyncMatchManager::TARGET_VAT) print '<div class="info">'.$langs->trans('BankSyncMappedVatNoOpenTarget').'</div>';
+    else print '<div class="info">'.$langs->trans('BankSyncMappedTaxNoOpenTarget', dol_escape_htmltag($mapped['label'])).'</div>';
+}
 else {
     print '<div class="div-table-responsive" style="contain:inline-size"><table class="noborder centpercent"><tr class="liste_titre"><th>'.$langs->trans('BankSyncMatchTarget').'</th><th>'.$langs->trans('Ref').'</th><th>'.$langs->trans('Label').'</th><th>'.$langs->trans('Date').'</th><th class="right">'.$langs->trans('BankSyncRemainingAmount').'</th><th class="right">'.$langs->trans('BankSyncAllocation').'</th><th class="center">'.$langs->trans('BankSyncConfidence').'</th><th>'.$langs->trans('BankSyncMatchReasons').'</th><th>'.$langs->trans('Status').'</th><th class="right">'.$langs->trans('Action').'</th></tr>';
     foreach ($candidates as $candidate) {

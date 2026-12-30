@@ -239,6 +239,23 @@ class BankSyncCandidateMatcher
         return in_array('partner', $codes, true) || in_array('account', $codes, true);
     }
 
+    /**
+     * Business domain configured for the destination account of an outgoing transfer.
+     *
+     * @return array{target_type:string,label:string}|null
+     */
+    public function mappedTarget($transaction)
+    {
+        if ((float) $transaction->amount >= 0 || !in_array((string) $transaction->bank_event_type, array('transfer', 'other'), true)) return null;
+        $account = (string) $transaction->counterparty_account;
+        if ($account === '') return null;
+        $labels = array();
+        foreach ($this->taxAccountManager->getMappingsByAccount($account) as $mapping) $labels[] = trim((string) $mapping->type_label);
+        if (!empty($labels)) return array('target_type' => BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION, 'label' => implode(', ', array_unique(array_filter($labels))));
+        if ($this->vatAccountManager->findByAccount($account)) return array('target_type' => BankSyncMatchManager::TARGET_VAT, 'label' => '');
+        return null;
+    }
+
     /** @return int Number of transactions scanned */
     public function refreshOpenTransactions($userId, $limit = 1000)
     {
@@ -781,6 +798,6 @@ class BankSyncCandidateMatcher
 
     private function normalizeAccount($value)
     {
-        return strtoupper(preg_replace('/[^A-Z0-9]/', '', (string) $value));
+        return BankSyncAccountNumber::canonical($value);
     }
 }
