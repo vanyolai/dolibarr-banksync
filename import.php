@@ -110,7 +110,7 @@ if ($action === 'import') {
                             } else {
                                 setEventMessages($langs->trans('BankSyncImportSuccess', $result['imported_count'], $result['skipped_count']).(count($imports) > 1 ? ' ('.$import['statement']->currency.')' : ''), null, 'mesgs');
                             }
-                            if (empty($result['fk_bank_account'])) setEventMessages($langs->trans('BankSyncSourceAccountNeedsMapping'), null, 'warnings');
+                            if (empty($result['fk_bank_account'])) setEventMessages($langs->trans('BankSyncSourceAccountNeedsMapping', $import['statement']->accountNumber.' '.$import['statement']->currency), null, 'warnings');
                         }
                         if ($provider instanceof WiseCsvProvider && $provider->getIgnoredRows() > 0) {
                             setEventMessages($langs->trans('BankSyncRowsNotCompleted', $provider->getIgnoredRows()), null, 'warnings');

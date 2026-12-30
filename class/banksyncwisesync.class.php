@@ -41,7 +41,7 @@ class BankSyncWiseSync
 
     /**
      * @param int $since Timestamp
-     * @return array{imported:int,pending:int,unsupported:string[],unmapped:bool}
+     * @return array{imported:int,pending:int,unsupported:string[],unmapped:string[]}
      * @throws Exception
      */
     public function run($since, $user)
@@ -57,7 +57,7 @@ class BankSyncWiseSync
             return $this->isKnown($provider->getKey(), $id, $entity);
         }));
 
-        $result = array('imported' => 0, 'pending' => $provider->getPending(), 'unsupported' => $provider->getUnsupported(), 'unmapped' => false);
+        $result = array('imported' => 0, 'pending' => $provider->getPending(), 'unsupported' => $provider->getUnsupported(), 'unmapped' => array());
         $importer = new BankSyncImporter($this->db, (int) $user->id, $entity);
         $this->db->begin();
         try {
@@ -66,7 +66,7 @@ class BankSyncWiseSync
                 foreach ($statement->transactions as $transaction) $entries[] = $transaction->externalEntryId;
                 $import = $importer->importStatement($statement, 'Wise API', hash('sha256', implode("\n", $entries)));
                 $result['imported'] += (int) $import['imported_count'];
-                if (empty($import['fk_bank_account'])) $result['unmapped'] = true;
+                if (empty($import['fk_bank_account'])) $result['unmapped'][] = $statement->accountNumber.' '.$statement->currency;
             }
             require_once DOL_DOCUMENT_ROOT.'/core/lib/admin.lib.php';
             if (dolibarr_set_const($this->db, 'BANKSYNC_WISE_LAST_SYNC', (string) $until, 'chaine', 0, '', $entity) <= 0) throw new RuntimeException($this->db->lasterror());
@@ -113,7 +113,7 @@ class BankSyncWiseSync
         $messages = array($langs->transnoentitiesnoconv('BankSyncWiseSyncDone', $result['imported']));
         if ($result['pending'] > 0) $messages[] = $langs->transnoentitiesnoconv('BankSyncWisePending', $result['pending']);
         if ($result['unsupported']) $messages[] = $langs->transnoentitiesnoconv('BankSyncWiseUnsupported', implode('; ', $result['unsupported']));
-        if ($result['unmapped']) $messages[] = $langs->transnoentitiesnoconv('BankSyncSourceAccountNeedsMapping');
+        if ($result['unmapped']) $messages[] = $langs->transnoentitiesnoconv('BankSyncSourceAccountNeedsMapping', implode(', ', $result['unmapped']));
         return $messages;
     }
 
