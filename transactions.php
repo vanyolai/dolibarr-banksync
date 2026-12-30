@@ -55,6 +55,51 @@ function banksyncTransactionStatusPresentation($langs, $status)
     }
 }
 
+/**
+ * What the filters select: the join of the match shown in the list, as bm, and the condition on t and bm.
+ *
+ * @return string[]
+ */
+function banksyncTransactionListFilter($db, $entity, array $filters)
+{
+    $where = array('t.entity = '.$entity);
+    if (!empty($filters['filter_date_from'])) $where[] = "t.booking_date >= '".$db->escape($filters['filter_date_from'])."'";
+    if (!empty($filters['filter_date_to'])) $where[] = "t.booking_date <= '".$db->escape($filters['filter_date_to'])."'";
+    if (!empty($filters['filter_event_type'])) $where[] = "t.bank_event_type = '".$db->escape($filters['filter_event_type'])."'";
+    if (!empty($filters['filter_code'])) $where[] = "t.transaction_code LIKE '%".$db->escape($filters['filter_code'])."%'";
+    if (!empty($filters['filter_counterparty'])) $where[] = "t.counterparty_name LIKE '%".$db->escape($filters['filter_counterparty'])."%'";
+    if (!empty($filters['filter_reference'])) $where[] = "t.reference LIKE '%".$db->escape($filters['filter_reference'])."%'";
+    if (!empty($filters['filter_account'])) $where[] = 't.fk_banksync_account = '.((int) $filters['filter_account']);
+    if (!empty($filters['filter_direction'])) $where[] = $filters['filter_direction'] === 'debit' ? 't.amount < 0' : 't.amount > 0';
+    if (!empty($filters['filter_status'])) $where[] = "t.status = '".$db->escape($filters['filter_status'])."'";
+    // The match shown in the list; the reconciliation filter has to look at the same one.
+    $matchJoin = ' LEFT JOIN '.$db->prefix().'banksync_match AS bm ON bm.rowid = (';
+    $matchJoin .= ' SELECT bm2.rowid FROM '.$db->prefix().'banksync_match AS bm2';
+    $matchJoin .= ' WHERE bm2.entity = t.entity AND bm2.fk_transaction = t.rowid';
+    $matchJoin .= " AND bm2.status IN ('confirmed', 'posted', 'suggested')";
+    $matchJoin .= " ORDER BY CASE bm2.status WHEN 'confirmed' THEN 0 WHEN 'posted' THEN 1 ELSE 2 END, bm2.confidence DESC, bm2.rowid ASC LIMIT 1)";
+    if (!empty($filters['filter_target'])) {
+        $targets = banksyncTargetFilters()[$filters['filter_target']];
+        $quoted = "'".implode("','", array_map(array($db, 'escape'), $targets))."'";
+        $shown = array("(COALESCE(t.bank_event_type, '') <> 'bank_fee' AND bm.target_type IN (".$quoted."))");
+        if (in_array('bank_fee', $targets, true)) $shown[] = "t.bank_event_type = 'bank_fee'";
+        if (in_array('vat', $targets, true)) {
+            // Transfers to a configured tax account carry the tax label even before a match is found.
+            $accounts = array();
+            $accountRes = $db->query("SELECT DISTINCT t.counterparty_account FROM ".$db->prefix()."banksync_transaction AS t WHERE t.entity = ".$entity." AND t.amount < 0 AND t.bank_event_type IN ('transfer', 'other') AND t.counterparty_account <> ''");
+            if (!$accountRes) dol_print_error($db);
+            $accountMatcher = new BankSyncCandidateMatcher($db, $entity);
+            while ($accountRes && ($row = $db->fetch_object($accountRes))) {
+                $probe = (object) array('amount' => -1, 'bank_event_type' => 'transfer', 'counterparty_account' => $row->counterparty_account);
+                if ($accountMatcher->mappedTarget($probe)) $accounts[] = "'".$db->escape($row->counterparty_account)."'";
+            }
+            if (!empty($accounts)) $shown[] = "(bm.rowid IS NULL AND t.amount < 0 AND t.bank_event_type IN ('transfer', 'other') AND t.counterparty_account IN (".implode(',', $accounts)."))";
+        }
+        $where[] = "t.status <> 'ignored' AND (".implode(' OR ', $shown).')';
+    }
+    return array($matchJoin, implode(' AND ', $where));
+}
+
 $page = max(0, GETPOSTISSET('pageplusone') ? GETPOSTINT('pageplusone') - 1 : GETPOSTINT('page'));
 $limit = GETPOSTINT('limit') > 0 ? GETPOSTINT('limit') : (int) $conf->liste_limit;
 $entity = (int) $conf->entity;
@@ -67,6 +112,7 @@ $filters = banksyncNormalizeReturnFilters(array(
     'filter_code' => GETPOST('filter_code', 'alphanohtml'),
     'filter_counterparty' => GETPOST('filter_counterparty', 'alphanohtml'),
     'filter_reference' => GETPOST('filter_reference', 'alphanohtml'),
+    'filter_account' => GETPOST('filter_account', 'aZ09'),
     'filter_direction' => GETPOST('filter_direction', 'aZ09'),
     'filter_target' => GETPOST('filter_target', 'aZ09'),
     'filter_status' => GETPOST('filter_status', 'alpha'),
@@ -84,8 +130,11 @@ if ($action === 'scan_candidates') {
     if (!$user->hasRight('banksync', 'import') || GETPOST('token', 'alpha') !== currentToken()) accessforbidden();
     try {
         $matcher = new BankSyncCandidateMatcher($db, $entity);
-        $scanned = $matcher->refreshOpenTransactions($user->id);
+        if (function_exists('set_time_limit')) set_time_limit(600);
+        list($scanJoin, $scanWhere) = banksyncTransactionListFilter($db, $entity, $filters);
+        $scanned = $matcher->refreshOpenTransactions($user->id, BankSyncCandidateMatcher::SCAN_LIMIT, $scanJoin, $scanWhere);
         setEventMessages($langs->trans('BankSyncTransactionsScanned', $scanned), null, 'mesgs');
+        if ($matcher->unscanned() > 0) setEventMessages($langs->trans('BankSyncTransactionsNotScanned', $matcher->unscanned()), null, 'warnings');
         if (BankSyncBulkPosting::mode() === BankSyncBulkPosting::MODE_AUTO && $user->hasRight('banksync', 'post')) {
             banksyncPostingResultMessages($langs, (new BankSyncBulkPosting($db, $entity))->post($matcher->reconciledByScan(), $user));
         }
@@ -125,41 +174,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $bulkPlan === null) {
     exit;
 }
 
-$where = array('t.entity = '.$entity);
-if (!empty($filters['filter_date_from'])) $where[] = "t.booking_date >= '".$db->escape($filters['filter_date_from'])."'";
-if (!empty($filters['filter_date_to'])) $where[] = "t.booking_date <= '".$db->escape($filters['filter_date_to'])."'";
-if (!empty($filters['filter_event_type'])) $where[] = "t.bank_event_type = '".$db->escape($filters['filter_event_type'])."'";
-if (!empty($filters['filter_code'])) $where[] = "t.transaction_code LIKE '%".$db->escape($filters['filter_code'])."%'";
-if (!empty($filters['filter_counterparty'])) $where[] = "t.counterparty_name LIKE '%".$db->escape($filters['filter_counterparty'])."%'";
-if (!empty($filters['filter_reference'])) $where[] = "t.reference LIKE '%".$db->escape($filters['filter_reference'])."%'";
-if (!empty($filters['filter_direction'])) $where[] = $filters['filter_direction'] === 'debit' ? 't.amount < 0' : 't.amount > 0';
-if (!empty($filters['filter_status'])) $where[] = "t.status = '".$db->escape($filters['filter_status'])."'";
-// The match shown in the list; the reconciliation filter has to look at the same one.
-$matchJoin = ' LEFT JOIN '.$db->prefix().'banksync_match AS bm ON bm.rowid = (';
-$matchJoin .= ' SELECT bm2.rowid FROM '.$db->prefix().'banksync_match AS bm2';
-$matchJoin .= ' WHERE bm2.entity = t.entity AND bm2.fk_transaction = t.rowid';
-$matchJoin .= " AND bm2.status IN ('confirmed', 'posted', 'suggested')";
-$matchJoin .= " ORDER BY CASE bm2.status WHEN 'confirmed' THEN 0 WHEN 'posted' THEN 1 ELSE 2 END, bm2.confidence DESC, bm2.rowid ASC LIMIT 1)";
-if (!empty($filters['filter_target'])) {
-    $targets = banksyncTargetFilters()[$filters['filter_target']];
-    $quoted = "'".implode("','", array_map(array($db, 'escape'), $targets))."'";
-    $shown = array("(COALESCE(t.bank_event_type, '') <> 'bank_fee' AND bm.target_type IN (".$quoted."))");
-    if (in_array('bank_fee', $targets, true)) $shown[] = "t.bank_event_type = 'bank_fee'";
-    if (in_array('vat', $targets, true)) {
-        // Transfers to a configured tax account carry the tax label even before a match is found.
-        $accounts = array();
-        $accountRes = $db->query("SELECT DISTINCT t.counterparty_account FROM ".$db->prefix()."banksync_transaction AS t WHERE t.entity = ".$entity." AND t.amount < 0 AND t.bank_event_type IN ('transfer', 'other') AND t.counterparty_account <> ''");
-        if (!$accountRes) dol_print_error($db);
-        $accountMatcher = new BankSyncCandidateMatcher($db, $entity);
-        while ($accountRes && ($row = $db->fetch_object($accountRes))) {
-            $probe = (object) array('amount' => -1, 'bank_event_type' => 'transfer', 'counterparty_account' => $row->counterparty_account);
-            if ($accountMatcher->mappedTarget($probe)) $accounts[] = "'".$db->escape($row->counterparty_account)."'";
-        }
-        if (!empty($accounts)) $shown[] = "(bm.rowid IS NULL AND t.amount < 0 AND t.bank_event_type IN ('transfer', 'other') AND t.counterparty_account IN (".implode(',', $accounts)."))";
-    }
-    $where[] = "t.status <> 'ignored' AND (".implode(' OR ', $shown).')';
-}
-$whereSql = implode(' AND ', $where);
+list($matchJoin, $whereSql) = banksyncTransactionListFilter($db, $entity, $filters);
 
 $totalRows = 0;
 $countSql = 'SELECT COUNT(*) AS nb FROM '.$db->prefix().'banksync_transaction AS t'.(!empty($filters['filter_target']) ? $matchJoin : '').' WHERE '.$whereSql;
@@ -250,6 +265,15 @@ $statuses = array();
 foreach (banksyncAllowedStatuses() as $status) $statuses[$status] = banksyncTransactionStatusPresentation($langs, $status)['label'];
 $targetKinds = array();
 foreach (array_keys(banksyncTargetFilters()) as $kind) $targetKinds[$kind] = $langs->trans($kind === 'taxes' ? 'BankSyncTargetTaxes' : 'BankSyncTarget_'.$kind);
+$accountLabels = array();
+$accountSql = 'SELECT a.rowid, a.provider, a.source_account_number, a.currency, ba.label, ba.ref FROM '.$db->prefix().'banksync_account AS a';
+$accountSql .= ' LEFT JOIN '.$db->prefix().'bank_account AS ba ON ba.rowid = a.fk_bank_account WHERE a.entity = '.$entity.' ORDER BY a.provider, a.currency, a.rowid';
+$accountRes = $db->query($accountSql);
+if (!$accountRes) dol_print_error($db);
+while ($accountRes && ($row = $db->fetch_object($accountRes))) {
+    $label = trim((string) $row->label) !== '' ? $row->label : $row->ref;
+    $accountLabels[(int) $row->rowid] = trim((string) $label) !== '' ? $label : banksyncProviderLabel((string) $row->provider).' '.$row->source_account_number.' '.$row->currency;
+}
 $directions = array('debit' => $langs->trans('BankSyncAllExpenses'), 'credit' => $langs->trans('BankSyncAllIncome'));
 
 print '<div class="div-table-responsive" style="contain:inline-size"><table class="tagtable nobottomiftotal liste">';
@@ -264,7 +288,7 @@ print '<td class="liste_titre">'.$form->selectarray('filter_event_type', $eventT
 print '<td class="liste_titre"><input class="flat maxwidth50" type="text" name="filter_code" value="'.$filterValue('filter_code').'"></td>';
 print '<td class="liste_titre"><input class="flat maxwidth150" type="text" name="filter_counterparty" value="'.$filterValue('filter_counterparty').'"></td>';
 print '<td class="liste_titre"><input class="flat maxwidth100" type="text" name="filter_reference" value="'.$filterValue('filter_reference').'"></td>';
-print '<td class="liste_titre"></td>';
+print '<td class="liste_titre">'.$form->selectarray('filter_account', $accountLabels, isset($filters['filter_account']) ? $filters['filter_account'] : '', 1, 0, 0, '', 0, 0, 0, '', 'maxwidth125').'</td>';
 print '<td class="liste_titre right">'.$form->selectarray('filter_direction', $directions, isset($filters['filter_direction']) ? $filters['filter_direction'] : '', 1, 0, 0, '', 0, 0, 0, '', 'maxwidth125').'</td>';
 print '<td class="liste_titre">'.$form->selectarray('filter_target', $targetKinds, isset($filters['filter_target']) ? $filters['filter_target'] : '', 1, 0, 0, '', 0, 0, 0, '', 'maxwidth100').'</td>';
 print '<td class="liste_titre">'.$form->selectarray('filter_status', $statuses, isset($filters['filter_status']) ? $filters['filter_status'] : '', 1, 0, 0, '', 0, 0, 0, '', 'maxwidth100').'</td>';

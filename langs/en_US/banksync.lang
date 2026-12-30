@@ -121,6 +121,7 @@ BankSyncScanCandidates=Find reconciliation candidates
 BankSyncFindCandidates=Find candidates
 BankSyncRefreshCandidates=Refresh candidates
 BankSyncTransactionsScanned=Candidate search completed for %s transaction(s).
+BankSyncTransactionsNotScanned=%s more open transaction(s) were left out, because one search covers the newest ones only. Filter the list, for example by date, to search among the older ones: the search works on what the filters show.
 BankSyncCandidateSearchFailed=Candidate search failed: %s
 BankSyncLikelyForeignPurchase=Probably a purchase in a foreign currency: the card amount has a fraction of a forint, so the bank converted it. The invoice of a foreign seller is not in the NAV download and has to be recorded by hand as a supplier invoice.
 BankSyncCollectorHint=This partner collects money for several companies, for example as a courier. The payment may belong to an invoice of any company, and the manual search can also split it between invoices of several companies.

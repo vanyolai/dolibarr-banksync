@@ -56,7 +56,7 @@ function banksyncAllowedStatuses()
 /** Everything that makes up the state of the transaction list, apart from the page number. */
 function banksyncFilterKeys()
 {
-    return array('filter_date_from', 'filter_date_to', 'filter_event_type', 'filter_code', 'filter_counterparty', 'filter_reference', 'filter_direction', 'filter_target', 'filter_status', 'sortfield', 'sortorder', 'limit');
+    return array('filter_date_from', 'filter_date_to', 'filter_event_type', 'filter_code', 'filter_counterparty', 'filter_reference', 'filter_account', 'filter_direction', 'filter_target', 'filter_status', 'sortfield', 'sortorder', 'limit');
 }
 
 function banksyncNormalizeReturnFilters($filters)
@@ -72,6 +72,7 @@ function banksyncNormalizeReturnFilters($filters)
         if ($key === 'filter_status' && !in_array($value, banksyncAllowedStatuses(), true)) continue;
         if ($key === 'filter_direction' && !in_array($value, array('debit', 'credit'), true)) continue;
         if ($key === 'filter_target' && !array_key_exists($value, banksyncTargetFilters())) continue;
+        if ($key === 'filter_account' && !preg_match('/^[1-9]\d*$/', $value)) continue;
         if ($key === 'sortfield' && !in_array($value, banksyncSortFields(), true)) continue;
         if ($key === 'sortorder' && !in_array($value, array('ASC', 'DESC'), true)) continue;
         if ($key === 'limit' && (int) $value <= 0) continue;
