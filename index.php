@@ -139,7 +139,7 @@ if ($resql) {
         $found = true;
         print '<tr class="oddeven">';
         print '<td>'.dol_print_date($db->jdate($obj->date_creation), 'dayhour').'</td>';
-        print '<td>'.dol_escape_htmltag($obj->provider).'</td>';
+        print '<td>'.dol_escape_htmltag(banksyncProviderLabel((string) $obj->provider)).'</td>';
         print '<td>'.dol_escape_htmltag($obj->source_filename).'</td>';
         print '<td>'.dol_escape_htmltag($obj->account_number).' ('.dol_escape_htmltag($obj->currency).')</td>';
         print '<td>'.(!empty($obj->fk_bank_account) ? dol_escape_htmltag($obj->bank_account_label) : '<a href="'.dol_buildpath('/banksync/accounts.php', 1).'?mainmenu=bank&leftmenu=banksync_accounts" class="error">'.$langs->trans('BankSyncUnmapped').'</a>').'</td>';

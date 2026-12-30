@@ -104,7 +104,7 @@ if ($resql) {
         $selectedId = $mappedId > 0 ? $mappedId : $suggestedId;
 
         print '<tr class="oddeven">';
-        print '<td>'.dol_escape_htmltag($obj->provider).'</td>';
+        print '<td>'.dol_escape_htmltag(banksyncProviderLabel((string) $obj->provider)).'</td>';
         print '<td><strong>'.dol_escape_htmltag($obj->source_account_number).'</strong>';
         if (!empty($obj->conversion_account_number)) {
             print '<br><span class="opacitymedium small">'.$langs->trans('BankSyncConversionAccount').': '.dol_escape_htmltag($obj->conversion_account_number).'</span>';
