@@ -27,6 +27,8 @@ class BankSyncPostingService
 {
     /** Days that may lie between the two bank statements' booking dates of one transfer. */
     const TRANSFER_WINDOW_DAYS = 7;
+    /** Days around the bank date in which an unlinked bank line of the same amount may be the same payment. */
+    const DUPLICATE_WINDOW_DAYS = 7;
 
     /** @var DoliDB */
     private $db;
@@ -72,6 +74,7 @@ class BankSyncPostingService
             'bank_fee_accountancy_code' => '',
             'existing_posting' => null,
             'transfer_existing_line' => null,
+            'possible_duplicate' => null,
             'posting_items' => array(),
         );
 
@@ -132,6 +135,7 @@ class BankSyncPostingService
                 'remaining_after' => null,
                 'url' => '',
             );
+            $preview = $this->flagDuplicate($transaction, $preview, $existingIsPosted);
             $preview['postable'] = empty($preview['errors']);
             return $preview;
         }
@@ -288,8 +292,37 @@ class BankSyncPostingService
         if (!$existingIsPosted && in_array($targetType, array(BankSyncMatchManager::TARGET_CUSTOMER_INVOICE, BankSyncMatchManager::TARGET_SUPPLIER_INVOICE), true)) {
             $preview = $this->planRounding($transaction, $preview);
         }
+        $preview = $this->flagDuplicate($transaction, $preview, $existingIsPosted);
 
         $preview['postable'] = empty($preview['errors']);
+        return $preview;
+    }
+
+    /**
+     * A payment entered by hand can leave its document open, or belong to another one. Posting the
+     * transaction would then put the same money into the books twice.
+     *
+     * @return array<string,mixed>
+     */
+    private function flagDuplicate($transaction, array $preview, $existingIsPosted)
+    {
+        if ($existingIsPosted || $preview['bank_account_id'] <= 0) return $preview;
+        $prefix = $this->db->prefix();
+        $date = "'".$this->db->escape((string) $transaction->booking_date)."'";
+        $sql = 'SELECT b.rowid, b.dateo, b.label FROM '.$prefix.'bank AS b';
+        $sql .= ' WHERE b.fk_account = '.((int) $preview['bank_account_id']);
+        $sql .= ' AND ABS(b.amount - ('.number_format((float) $transaction->amount, 8, '.', '').')) < 0.00001';
+        $sql .= ' AND ABS(DATEDIFF(b.dateo, '.$date.')) <= '.self::DUPLICATE_WINDOW_DAYS;
+        $sql .= ' AND NOT EXISTS (SELECT 1 FROM '.$prefix."banksync_posting AS p WHERE p.fk_bank = b.rowid AND p.status = 'posted')";
+        $sql .= ' AND NOT EXISTS (SELECT 1 FROM '.$prefix.'banksync_posting_item AS i WHERE i.fk_bank = b.rowid)';
+        $sql .= ' ORDER BY ABS(DATEDIFF(b.dateo, '.$date.')) ASC, b.rowid ASC LIMIT 1';
+        $resql = $this->db->query($sql);
+        if (!$resql) throw new RuntimeException($this->db->lasterror());
+        $obj = $this->db->fetch_object($resql);
+        $this->db->free($resql);
+        if (!$obj) return $preview;
+        $preview['possible_duplicate'] = array('line_id' => (int) $obj->rowid, 'date' => (string) $obj->dateo);
+        $preview['warnings'][] = 'BankSyncPostingPossibleDuplicate';
         return $preview;
     }
 
@@ -346,6 +379,7 @@ class BankSyncPostingService
             throw new RuntimeException(!empty($preview['errors']) ? (string) $preview['errors'][0] : 'BankSyncPostingBlocked');
         }
 
+        $depth = (int) $this->db->transaction_opened;
         $this->db->begin('BankSync native posting');
         try {
             $postingId = $this->postingManager->acquire((int) $transaction->rowid, (string) $preview['kind'], (int) $user->id);
@@ -394,7 +428,11 @@ class BankSyncPostingService
                 'items' => isset($native['items']) ? $native['items'] : array(),
             );
         } catch (Throwable $e) {
-            $this->db->rollback('BankSync native posting');
+            // A native method that throws leaves its own nested level open; the next posting of a list
+            // would then never be committed.
+            do {
+                $this->db->rollback('BankSync native posting');
+            } while ((int) $this->db->transaction_opened > $depth);
             throw $e;
         }
     }

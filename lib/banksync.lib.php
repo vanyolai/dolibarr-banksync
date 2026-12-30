@@ -130,3 +130,35 @@ function banksyncReturnToListUrl($returnState)
     // The position stands in for the row when it no longer fits the filters, e.g. after confirming it.
     return $url.'&return_row='.$row.'&return_pos='.(isset($state['pos']) ? max(0, (int) $state['pos']) : 0).'#banksync-tx-'.$row;
 }
+
+/** Reasons of the posting service are language keys; anything else is a message of Dolibarr itself. */
+function banksyncPostingMessage($langs, $key)
+{
+    $translated = $langs->trans((string) $key);
+    return $translated === (string) $key ? (string) $key : $translated;
+}
+
+function banksyncTransactionUrl($page, $transactionId)
+{
+    return dol_buildpath('/banksync/'.$page.'.php', 1).'?mainmenu=bank&leftmenu=banksync_transactions&id='.(int) $transactionId;
+}
+
+/**
+ * Tells what was posted and why the rest was not.
+ *
+ * @param array{posted:int[],skipped:array<int,array<string,mixed>>} $result
+ */
+function banksyncPostingResultMessages($langs, array $result)
+{
+    if (!empty($result['posted'])) setEventMessages($langs->trans('BankSyncBulkPosted', count($result['posted'])), null, 'mesgs');
+    if (empty($result['skipped'])) return;
+    $lines = array();
+    foreach ($result['skipped'] as $id => $entry) {
+        $row = $entry['transaction'];
+        $text = trim((string) $row->counterparty_name).' '.price((float) $row->amount, 0, $langs, 1, -1, -1, (string) $row->currency);
+        $lines[] = '<a href="'.dol_escape_htmltag(banksyncTransactionUrl('posting', $id)).'">'.dol_escape_htmltag(trim($text)).'</a>: '.dol_escape_htmltag(banksyncPostingMessage($langs, $entry['reason']));
+    }
+    $more = count($lines) - 10;
+    if ($more > 0) $lines = array_merge(array_slice($lines, 0, 10), array($langs->trans('BankSyncBulkMore', $more)));
+    setEventMessages($langs->trans('BankSyncBulkNotPosted', count($result['skipped'])), $lines, 'warnings');
+}

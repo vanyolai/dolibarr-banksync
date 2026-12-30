@@ -285,7 +285,8 @@ class BankSyncMatchManager
         return (int) $this->db->last_insert_id($this->db->prefix().'banksync_match');
     }
 
-    private function syncTransactionStatus($transactionId)
+    /** Derives the status from the matches; posted, ignored and failed transactions keep theirs. */
+    public function syncTransactionStatus($transactionId)
     {
         $transactionId = (int) $transactionId;
         if ($transactionId <= 0) return;

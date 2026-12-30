@@ -182,7 +182,7 @@ HUF reconciliation tolerates up to ±1 HUF for matching status; other currencies
 
 ## Native posting
 
-Posting is a separate explicit workflow:
+Posting is a separate workflow. By default it is an explicit step; the posting mode of the setup can also post a transaction right when its match is confirmed (see `docs/DECISIONS.md`):
 
 ```text
 import
@@ -306,7 +306,7 @@ GitHub Actions also runs `php -l` against every PHP file on pushes and pull requ
 4. Implement native salary posting through `PaymentSalary`.
 5. Implement native social-contribution/tax posting through the corresponding Dolibarr workflow.
 6. Add controlled internal-transfer and unmatched-generic-bank workflows.
-7. Add explicit reversal/unposting assistance while preserving audit history.
+7. Add a button that reverses a posting; so far the native payment has to be deleted in Dolibarr, after which the transaction reopens.
 8. Add a Wise API provider.
 9. Add CAMT.053 / MT940 statement providers.
 

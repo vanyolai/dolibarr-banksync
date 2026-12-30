@@ -2,6 +2,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
 require_once __DIR__.'/banksyncmatchmanager.class.php';
+require_once __DIR__.'/banksyncpostingmanager.class.php';
 require_once __DIR__.'/banksynctaxaccountmanager.class.php';
 require_once __DIR__.'/banksyncvataccountmanager.class.php';
 require_once __DIR__.'/banksyncnamematcher.class.php';
@@ -11,8 +12,8 @@ require_once __DIR__.'/banksyncnamematcher.class.php';
  *
  * Matching is normally advisory: this class never creates native Dolibarr payments.
  * A deliberately narrow class of unambiguous invoice matches and explicitly mapped
- * tax/VAT destination-account groups may be auto-confirmed; native Dolibarr posting
- * always remains a separate explicit workflow.
+ * tax/VAT destination-account groups may be auto-confirmed; whether that also posts them
+ * is decided outside this class, see BankSyncBulkPosting::mode().
  */
 class BankSyncCandidateMatcher
 {
@@ -22,6 +23,10 @@ class BankSyncCandidateMatcher
     private $entity;
     /** @var BankSyncMatchManager */
     private $matchManager;
+    /** @var BankSyncPostingManager */
+    private $postingManager;
+    /** @var int[] */
+    private $scannedIds = array();
     /** @var BankSyncTaxAccountManager */
     private $taxAccountManager;
     /** @var BankSyncVatAccountManager */
@@ -46,6 +51,7 @@ class BankSyncCandidateMatcher
         $this->db = $db;
         $this->entity = (int) $entity;
         $this->matchManager = new BankSyncMatchManager($db, $this->entity);
+        $this->postingManager = new BankSyncPostingManager($db, $this->entity);
         $this->taxAccountManager = new BankSyncTaxAccountManager($db, $this->entity);
         $this->vatAccountManager = new BankSyncVatAccountManager($db, $this->entity);
     }
@@ -57,6 +63,7 @@ class BankSyncCandidateMatcher
         if (!$transaction) throw new RuntimeException('BankSync transaction not found.');
 
         $this->matchManager->clearSuggested($transactionId);
+        if ($this->postingManager->releaseDeletedPostings($userId, $transactionId) > 0) $transaction = $this->fetchTransaction($transactionId);
         if ($this->matchManager->releaseDeletedTargets($userId, $transactionId) > 0) $transaction = $this->fetchTransaction($transactionId);
         if ((string) $transaction->bank_event_type === 'bank_fee' || (string) $transaction->status === 'ignored') return array();
 
@@ -437,6 +444,7 @@ class BankSyncCandidateMatcher
     public function refreshOpenTransactions($userId, $limit = 1000)
     {
         // First, as it reopens transactions that count as reconciled.
+        $this->postingManager->releaseDeletedPostings($userId);
         $this->matchManager->releaseDeletedTargets($userId);
         $sql = 'SELECT t.rowid FROM '.$this->db->prefix().'banksync_transaction AS t';
         $sql .= ' WHERE t.entity = '.$this->entity;
@@ -454,7 +462,22 @@ class BankSyncCandidateMatcher
         while ($obj = $this->db->fetch_object($resql)) $ids[] = (int) $obj->rowid;
         $this->db->free($resql);
         foreach ($ids as $id) $this->refreshSuggestions($id, $userId);
+        $this->scannedIds = $ids;
         return count($ids);
+    }
+
+    /** @return int[] Transactions that the last scan found open and reconciled fully by itself */
+    public function reconciledByScan()
+    {
+        if (empty($this->scannedIds)) return array();
+        $sql = 'SELECT rowid FROM '.$this->db->prefix().'banksync_transaction';
+        $sql .= ' WHERE entity = '.$this->entity." AND status = 'matched' AND rowid IN (".implode(',', $this->scannedIds).')';
+        $resql = $this->db->query($sql);
+        if (!$resql) throw new RuntimeException($this->db->lasterror());
+        $ids = array();
+        while ($obj = $this->db->fetch_object($resql)) $ids[] = (int) $obj->rowid;
+        $this->db->free($resql);
+        return $ids;
     }
 
     /** @return object|null */

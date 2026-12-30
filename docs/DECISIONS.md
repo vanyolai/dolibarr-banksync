@@ -48,7 +48,7 @@ Notes:
 - When a candidate meets the evidence rules but something else fits too (another payment, another invoice, already confirmed elsewhere), the review page states that reason and links the other transaction.
 - Human rejection is sticky: automatic matching must never overwrite a preserved rejected decision for the same target.
 - Salary, social-contribution/tax, card matches outside the rule above, partial-reference matches and other heuristic candidates remain advisory even if their accumulated score reaches `100%`.
-- Automatic reconciliation confirmation does **not** mean automatic Dolibarr posting. Native posting always remains a separate preview -> explicit confirmation workflow.
+- Automatic reconciliation confirmation does **not** by itself mean automatic Dolibarr posting. The posting mode below decides.
 - Confidence and workflow state are separate concepts:
   - confidence: Certain / Strong / Possible / Weak / Manual
   - workflow: suggested / confirmed / rejected / posted
@@ -114,7 +114,13 @@ Notes:
 
 ## Posting policy
 
-- No automatic native Dolibarr posting from reconciliation, including automatically confirmed strict matches.
+- The setup decides when a fully reconciled transaction is posted (`BANKSYNC_POSTING_MODE`):
+  - `manual` (default): posting is a separate preview -> confirmation step.
+  - `approval`: a match that the user confirms, and that completes the transaction, is posted at once. The user's click is the confirmation.
+  - `auto`: the candidate search also posts what it has just confirmed itself. Opening a page never posts anything, and transactions that were reconciled earlier or reopened are left to the user.
+- Whatever cannot be posted stays reconciled, and the reason is shown.
+- Several transactions can be posted from the list with Dolibarr's own mass action. The summary before the confirmation lists what will be posted and what is left out; only the former is sent on. Every transaction is posted in its own database transaction.
+- An unlinked line of the same amount on the bank account, at most 7 days apart, may be the same payment entered by hand. Mass and immediate posting leave such a transaction alone; the preview shows the line and lets the user decide.
 - Native posting must use Dolibarr business/domain APIs where available, not direct SQL writes into Dolibarr core business tables.
 - Direct SQL is allowed for BankSync-owned staging/reconciliation/audit tables.
 - Read-only SELECTs against core tables may still be used by matching/search code where a suitable performant public API is not available, but core mutations must go through native Dolibarr objects/methods.
@@ -124,9 +130,10 @@ Notes:
   - internal transfer -> `Account::addline()` on both accounts + `Account::add_url_line()`, as Dolibarr's own transfer screen does; the statement posted second links to the booked line (same accounts and amount, at most 7 days apart) instead of booking it again
   - bank fees -> `PaymentVarious::create()`; Dolibarr itself creates and links the bank line through `Account::addline()`
 - Planned later native targets include salary (`PaymentSalary`) and social contribution/tax (`PaymentSocialContribution` or the corresponding native workflow).
-- Posting is always an explicit preview -> confirmation workflow. Viewing the preview never creates a native record.
+- Viewing the preview never creates a native record.
 - Actual posting requires the dedicated BankSync `post` permission and the corresponding native Dolibarr permission.
 - Posting is idempotent. `llx_banksync_posting` has a unique `(entity, fk_transaction)` boundary and stores the resulting native object type/id plus native bank-line id. A transaction cannot be posted twice.
+- BankSync does not delete native payments. When the user has deleted all native objects of a posting in Dolibarr, the transaction is reopened (`reversed`) with its matches confirmed, and can be posted again. The history stays in the posting row. While any of the objects is left, the transaction stays posted.
 - Native core writes and the BankSync posting audit/status updates are wrapped in one outer DoliDB transaction; Dolibarr's nested transaction depth keeps domain-object transactions inside that atomic boundary.
 - The first posting milestone supports company-currency transactions only. Foreign-currency posting remains blocked until an explicit exchange-rate workflow is implemented.
 - Invoice posting supports one native target type per bank transaction. Mixed target types are blocked until a deliberate native workflow exists.
