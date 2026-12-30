@@ -140,7 +140,11 @@ class BankSyncCandidateMatcher
             foreach ($deduped as $candidate) {
                 $key = (string) $candidate['target_type'].':'.(int) $candidate['target_id'];
                 if (isset($preservedDecisions[$key]) && $preservedDecisions[$key] === 'rejected') continue;
-                if (!$this->isAutoConfirmableInvoiceCandidate($candidate)) continue;
+                $isCardMatch = $this->isUnambiguousCardCandidate($transaction, $candidate, $candidates, $preservedDecisions);
+                if (!$isCardMatch && !$this->isAutoConfirmableInvoiceCandidate($candidate)) continue;
+                if ($this->isConfirmedElsewhere((int) $transactionId, $candidate)) continue;
+                $candidate['auto_method'] = $isCardMatch ? 'auto-confirm:card-merchant+exact-amount+date'
+                    : (in_array('amount', $candidate['reason_codes'], true) ? 'auto-confirm:exact-amount+reference+identity' : 'auto-confirm:rounded-amount+reference+identity');
                 if ($autoConfirmCandidate !== null) {
                     $autoConfirmCandidate = false;
                     break;
@@ -154,7 +158,7 @@ class BankSyncCandidateMatcher
                     (int) $autoConfirmCandidate['target_id'],
                     (string) $autoConfirmCandidate['allocated_amount'],
                     (int) $autoConfirmCandidate['confidence'],
-                    in_array('amount', $autoConfirmCandidate['reason_codes'], true) ? 'auto-confirm:exact-amount+reference+identity' : 'auto-confirm:rounded-amount+reference+identity',
+                    (string) $autoConfirmCandidate['auto_method'],
                     'confirmed',
                     (int) $userId
                 );
@@ -224,6 +228,51 @@ class BankSyncCandidateMatcher
         }
         unset($candidate);
         return $deduped;
+    }
+
+    /**
+     * Card rows never carry an invoice number, so the merchant, the exact amount and a close
+     * date identify the invoice, provided no second invoice or second payment fits as well.
+     */
+    private function isUnambiguousCardCandidate($transaction, array $candidate, array $allCandidates, array $decisions)
+    {
+        if ((string) $transaction->bank_event_type !== 'card') return false;
+        if ((string) $candidate['target_type'] !== BankSyncMatchManager::TARGET_SUPPLIER_INVOICE) return false;
+        if (array_diff(array('amount', 'partner', 'date'), $candidate['reason_codes'])) return false;
+
+        foreach ($allCandidates as $other) {
+            $key = (string) $other['target_type'].':'.(int) $other['target_id'];
+            if ($key === (string) $candidate['target_type'].':'.(int) $candidate['target_id']) continue;
+            if (isset($decisions[$key]) && $decisions[$key] === 'rejected') continue;
+            if (!array_diff(array('amount', 'partner'), $other['reason_codes'])) return false;
+        }
+
+        $date = substr((string) $candidate['date'], 0, 10);
+        $sql = 'SELECT COUNT(*) AS nb FROM '.$this->db->prefix().'banksync_transaction';
+        $sql .= ' WHERE entity = '.$this->entity.' AND rowid <> '.((int) $transaction->rowid);
+        $sql .= " AND bank_event_type = 'card' AND status = 'new'";
+        $sql .= " AND counterparty_name = '".$this->db->escape((string) $transaction->counterparty_name)."'";
+        $sql .= ' AND ABS(amount - ('.((float) $transaction->amount).')) <= 0.5';
+        $sql .= $this->dateFilter('booking_date', $date, 14, 14);
+        $resql = $this->db->query($sql);
+        if (!$resql) throw new RuntimeException($this->db->lasterror());
+        $obj = $this->db->fetch_object($resql);
+        $this->db->free($resql);
+        return (int) $obj->nb === 0;
+    }
+
+    /** An invoice already confirmed for another, not yet posted payment is not free to take. */
+    private function isConfirmedElsewhere($transactionId, array $candidate)
+    {
+        $sql = 'SELECT rowid FROM '.$this->db->prefix().'banksync_match';
+        $sql .= ' WHERE entity = '.$this->entity.' AND fk_transaction <> '.((int) $transactionId);
+        $sql .= " AND target_type = '".$this->db->escape((string) $candidate['target_type'])."'";
+        $sql .= ' AND target_id = '.((int) $candidate['target_id'])." AND status = 'confirmed' LIMIT 1";
+        $resql = $this->db->query($sql);
+        if (!$resql) throw new RuntimeException($this->db->lasterror());
+        $found = $this->db->num_rows($resql) > 0;
+        $this->db->free($resql);
+        return $found;
     }
 
     private function isAutoConfirmableInvoiceCandidate(array $candidate)
@@ -301,7 +350,8 @@ class BankSyncCandidateMatcher
         $sql .= ' COALESCE((SELECT SUM(pf.amount) FROM '.$this->db->prefix().'paiement_facture AS pf WHERE pf.fk_facture = f.rowid), 0) AS paid_amount';
         $sql .= ' FROM '.$this->db->prefix().'facture AS f INNER JOIN '.$this->db->prefix().'societe AS s ON s.rowid = f.fk_soc';
         $sql .= ' WHERE f.entity = '.$this->entity.' AND f.paye = 0 AND f.fk_statut = 1 AND f.total_ttc > 0';
-        $sql .= $dateFilter.' ORDER BY f.datef DESC'.$this->db->plimit(250, 0);
+        // Same-amount invoices first, so that the row limit can never hide them.
+        $sql .= $dateFilter.' ORDER BY (ABS(f.total_ttc - '.abs((float) $transaction->amount).') <= 1) DESC, f.datef DESC'.$this->db->plimit(250, 0);
         $resql = $this->db->query($sql);
         if (!$resql) return $rows;
         while ($obj = $this->db->fetch_object($resql)) {
@@ -325,7 +375,8 @@ class BankSyncCandidateMatcher
         $sql .= ' COALESCE((SELECT SUM(pf.amount) FROM '.$this->db->prefix().'paiementfourn_facturefourn AS pf WHERE pf.fk_facturefourn = f.rowid), 0) AS paid_amount';
         $sql .= ' FROM '.$this->db->prefix().'facture_fourn AS f INNER JOIN '.$this->db->prefix().'societe AS s ON s.rowid = f.fk_soc';
         $sql .= ' WHERE f.entity = '.$this->entity.' AND f.paye = 0 AND f.fk_statut = 1 AND f.total_ttc > 0';
-        $sql .= $dateFilter.' ORDER BY f.datef DESC'.$this->db->plimit(250, 0);
+        // Same-amount invoices first, so that the row limit can never hide them.
+        $sql .= $dateFilter.' ORDER BY (ABS(f.total_ttc - '.abs((float) $transaction->amount).') <= 1) DESC, f.datef DESC'.$this->db->plimit(250, 0);
         $resql = $this->db->query($sql);
         if (!$resql) return $rows;
         while ($obj = $this->db->fetch_object($resql)) {

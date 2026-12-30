@@ -41,9 +41,11 @@ Notes:
   - the bank reference contains the full invoice/customer/supplier reference (`reference` signal, not merely a partial reference);
   - there is a strong identity signal: exact normalized partner-name match or matching registered partner bank account;
   - the transaction has no already confirmed/posted allocation;
+  - the invoice is not already confirmed for another bank transaction;
   - the candidate has not previously been explicitly rejected by a user.
+- Card payments carry no invoice reference. A supplier-invoice candidate of a card payment may be auto-confirmed without it when the amount is exact, the merchant name is a strong match, the dates are at most 14 days apart, and there is neither a second open invoice of a matching partner with that amount nor a second open card payment of the same merchant and amount near the invoice date.
 - Human rejection is sticky: automatic matching must never overwrite a preserved rejected decision for the same target.
-- Salary, social-contribution/tax, merchant-only card matches, partial-reference matches and other heuristic candidates remain advisory even if their accumulated score reaches `100%`.
+- Salary, social-contribution/tax, card matches outside the rule above, partial-reference matches and other heuristic candidates remain advisory even if their accumulated score reaches `100%`.
 - Automatic reconciliation confirmation does **not** mean automatic Dolibarr posting. Native posting always remains a separate preview -> explicit confirmation workflow.
 - Confidence and workflow state are separate concepts:
   - confidence: Certain / Strong / Possible / Weak / Manual
@@ -111,7 +113,7 @@ Notes:
 
 ## UX principles
 
-- `100%` candidates are visually highlighted as **Certain match**. Only candidates satisfying the strict invoice auto-confirm policy above are automatically confirmed; all other `100%` candidates remain suggestions.
+- `100%` candidates are visually highlighted as **Certain match**. Only candidates satisfying the auto-confirm policy above are automatically confirmed; all other `100%` candidates remain suggestions.
 - Lower-confidence candidates are visually distinguished as Strong / Possible / Weak.
 - Manual matches are shown as **Manual**, not as `0%` confidence.
 - Reconciliation pages should show a transaction-level allocation summary: bank amount, confirmed allocation, and remaining/rounding difference.
