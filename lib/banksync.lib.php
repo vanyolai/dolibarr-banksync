@@ -56,7 +56,7 @@ function banksyncAllowedStatuses()
 /** Everything that makes up the state of the transaction list, apart from the page number. */
 function banksyncFilterKeys()
 {
-    return array('filter_date_from', 'filter_date_to', 'filter_event_type', 'filter_code', 'filter_counterparty', 'filter_reference', 'filter_direction', 'filter_status', 'sortfield', 'sortorder', 'limit');
+    return array('filter_date_from', 'filter_date_to', 'filter_event_type', 'filter_code', 'filter_counterparty', 'filter_reference', 'filter_direction', 'filter_target', 'filter_status', 'sortfield', 'sortorder', 'limit');
 }
 
 function banksyncNormalizeReturnFilters($filters)
@@ -71,6 +71,7 @@ function banksyncNormalizeReturnFilters($filters)
         if ($key === 'filter_event_type' && !in_array($value, banksyncAllowedEventTypes(), true)) continue;
         if ($key === 'filter_status' && !in_array($value, banksyncAllowedStatuses(), true)) continue;
         if ($key === 'filter_direction' && !in_array($value, array('debit', 'credit'), true)) continue;
+        if ($key === 'filter_target' && !array_key_exists($value, banksyncTargetFilters())) continue;
         if ($key === 'sortfield' && !in_array($value, banksyncSortFields(), true)) continue;
         if ($key === 'sortorder' && !in_array($value, array('ASC', 'DESC'), true)) continue;
         if ($key === 'limit' && (int) $value <= 0) continue;
@@ -87,17 +88,45 @@ function banksyncListUrl($page, array $filters)
     return dol_buildpath('/banksync/transactions.php', 1).'?'.http_build_query($params);
 }
 
-function banksyncEncodeReturnState($page, $row, array $filters)
+function banksyncEncodeReturnState($page, $row, array $filters, $position = 0)
 {
     $payload = json_encode(array(
         'page' => max(0, (int) $page),
         'row' => max(0, (int) $row),
+        'pos' => max(0, (int) $position),
         'filters' => banksyncNormalizeReturnFilters($filters),
     ));
     return rtrim(strtr(base64_encode($payload), '+/', '-_'), '=');
 }
 
+/** Kinds of reconciliation offered as a list filter => the match targets each covers. */
+function banksyncTargetFilters()
+{
+    return array(
+        'supplier_invoice' => array('supplier_invoice'),
+        'customer_invoice' => array('customer_invoice'),
+        'salary' => array('salary'),
+        'taxes' => array('social_contribution', 'vat', 'tax'),
+        'internal_transfer' => array('internal_transfer'),
+        'bank_fee' => array('bank_fee'),
+    );
+}
+
 function banksyncSortFields()
 {
     return array('t.booking_date', 't.bank_event_type', 't.transaction_code', 't.counterparty_name', 't.reference', 'ba.label', 't.amount', 't.status');
+}
+
+/** List URL that leads back to the row a review page was opened from. */
+function banksyncReturnToListUrl($returnState)
+{
+    $encoded = strtr(trim((string) $returnState), '-_', '+/');
+    $decoded = base64_decode($encoded.str_repeat('=', (4 - strlen($encoded) % 4) % 4), true);
+    $state = $decoded ? json_decode($decoded, true) : null;
+    if (!is_array($state)) return banksyncListUrl(0, array());
+    $url = banksyncListUrl(isset($state['page']) ? max(0, (int) $state['page']) : 0, isset($state['filters']) && is_array($state['filters']) ? $state['filters'] : array());
+    $row = isset($state['row']) ? max(0, (int) $state['row']) : 0;
+    if ($row <= 0) return $url;
+    // The position stands in for the row when it no longer fits the filters, e.g. after confirming it.
+    return $url.'&return_row='.$row.'&return_pos='.(isset($state['pos']) ? max(0, (int) $state['pos']) : 0).'#banksync-tx-'.$row;
 }

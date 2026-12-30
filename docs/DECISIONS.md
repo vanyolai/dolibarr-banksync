@@ -43,7 +43,7 @@ Notes:
   - the transaction has no already confirmed/posted allocation;
   - the invoice is not already confirmed for another bank transaction;
   - the candidate has not previously been explicitly rejected by a user.
-- Card payments carry no invoice reference, and transfers may carry an order or pro forma number. A supplier-invoice candidate may be auto-confirmed without its reference when the amount is exact, the partner name is a strong match, the dates are at most 14 days apart, and nothing else fits: no second open invoice of a matching partner with that amount, no second open payment of the same name and amount near the invoice date, and no number of another invoice of that supplier in the bank reference. Incoming payments always need the reference.
+- Card payments carry no invoice reference, and transfers may carry an order or pro forma number. A supplier-invoice candidate may be auto-confirmed without its reference when the amount is equal, exactly or within the rounding tolerance below, the partner name is a strong match, the dates are at most 14 days apart, and nothing else fits: no second open invoice of a matching partner with that amount, no second open payment of the same name and amount near the invoice date, and no number of another invoice of that supplier in the bank reference. An exact amount beats a rounded one. The number of another partner's invoice blocks only when that invoice has the same amount too. Incoming payments always need the reference.
 - When a candidate meets the evidence rules but something else fits too (another payment, another invoice, already confirmed elsewhere), the review page states that reason and links the other transaction.
 - Human rejection is sticky: automatic matching must never overwrite a preserved rejected decision for the same target.
 - Salary, social-contribution/tax, card matches outside the rule above, partial-reference matches and other heuristic candidates remain advisory even if their accumulated score reaches `100%`.
@@ -122,7 +122,8 @@ Notes:
 - Reconciliation is a sequential review workflow. Opening **Find candidates / Review**, performing actions on the reconciliation page, and then using **Back to list** must restore the transaction list page and the exact transaction row the user came from instead of returning to the top of the list.
 - The restored transaction-list state must include active filters as well as pagination and row position.
 - Batch candidate scanning must preserve the current transaction-list page and active filters.
+- Leaving the review page, by its button or by the menu, leads back to the same page, filters and row; when the row no longer fits the filters, to the place where it was.
 - The transaction list uses Dolibarr's own list layout (`print_barre_liste`, filters in the column headers, sortable titles), not a custom one.
-- Transaction-list filtering should cover at least booking-date range, bank-event type, transaction code, counterparty, bank reference, direction (all expenses / all income) and reconciliation status.
+- Transaction-list filtering should cover at least booking-date range, bank-event type, transaction code, counterparty, bank reference, direction (all expenses / all income), kind of reconciliation (as shown in the list) and reconciliation status.
 - Posting preview is available for reconciled (`matched`) transactions and remains a separate step from reconciliation state.
 - After posting, the preview remains an audit view and links to the created native Dolibarr object; the posting action is no longer offered.

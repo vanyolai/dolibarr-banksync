@@ -35,17 +35,6 @@ function banksyncReconcileUrl($transactionId, $returnState = '')
     return dol_buildpath('/banksync/reconcile.php', 1).'?'.http_build_query($params);
 }
 
-function banksyncReturnToListUrl($returnState)
-{
-    $encoded = strtr(trim((string) $returnState), '-_', '+/');
-    $decoded = base64_decode($encoded.str_repeat('=', (4 - strlen($encoded) % 4) % 4), true);
-    $state = $decoded ? json_decode($decoded, true) : null;
-    if (!is_array($state)) return banksyncListUrl(0, array());
-    $url = banksyncListUrl(isset($state['page']) ? max(0, (int) $state['page']) : 0, isset($state['filters']) && is_array($state['filters']) ? $state['filters'] : array());
-    $row = isset($state['row']) ? max(0, (int) $state['row']) : 0;
-    return $row > 0 ? $url.'#banksync-tx-'.$row : $url;
-}
-
 function banksyncCompactDecimalInput($value)
 {
     $value = trim((string) $value);
@@ -59,6 +48,8 @@ $transactionId = GETPOSTINT('id');
 $action = GETPOST('action', 'aZ09');
 $returnState = GETPOST('return_state', 'alphanohtml');
 if ($transactionId <= 0) accessforbidden('Missing transaction id.');
+// Lets the plain menu link lead back to the same place in the list as well.
+if ($returnState !== '') $_SESSION['banksync_return_state'] = $returnState;
 
 $matchManager = new BankSyncMatchManager($db, $entity);
 $matcher = new BankSyncCandidateMatcher($db, $entity);
@@ -252,7 +243,7 @@ else {
             // Full-width line below the candidate: the reason column is too narrow for a sentence.
             $blockingId = (int) $candidate['auto_blocker']['transaction_id'];
             print '<tr class="oddeven"><td colspan="10"><span class="warning">'.img_warning().' '.$langs->trans('BankSyncAutoBlocker_'.$candidate['auto_blocker']['code']).'</span>';
-            if ($blockingId > 0) print ' <a href="'.dol_escape_htmltag($_SERVER['PHP_SELF'].'?mainmenu=bank&leftmenu=banksync_transactions&id='.$blockingId).'">'.$langs->trans('BankSyncAutoBlockerOpenOther').'</a>';
+            if ($blockingId > 0) print ' <a href="'.dol_escape_htmltag(banksyncReconcileUrl($blockingId, $returnState)).'">'.$langs->trans('BankSyncAutoBlockerOpenOther').'</a>';
             print '</td></tr>';
         }
     }

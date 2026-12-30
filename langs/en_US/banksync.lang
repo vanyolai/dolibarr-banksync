@@ -283,3 +283,4 @@ BankSyncAutoBlocker_confirmed_elsewhere=Not confirmed automatically: this invoic
 BankSyncAutoBlocker_other_invoice=Not confirmed automatically: another open invoice also fits this payment.
 BankSyncAutoBlocker_other_reference=Not confirmed automatically: the bank reference names another invoice of this partner.
 BankSyncAutoBlockerOpenOther=Open the other transaction
+BankSyncTargetTaxes=Taxes

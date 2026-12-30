@@ -152,7 +152,7 @@ class BankSyncCandidateMatcher
                     continue;
                 }
                 $isUniqueMatch = $isPaymentMatch && $ambiguity === null;
-                $candidate['auto_method'] = $isUniqueMatch ? 'auto-confirm:unique-partner+exact-amount+date'
+                $candidate['auto_method'] = $isUniqueMatch ? (in_array('amount', $candidate['reason_codes'], true) ? 'auto-confirm:unique-partner+exact-amount+date' : 'auto-confirm:unique-partner+rounded-amount+date')
                     : (in_array('amount', $candidate['reason_codes'], true) ? 'auto-confirm:exact-amount+reference+identity' : 'auto-confirm:rounded-amount+reference+identity');
                 if ($autoConfirmCandidate !== null) {
                     $autoConfirmCandidate = false;
@@ -248,7 +248,13 @@ class BankSyncCandidateMatcher
     {
         if (!in_array((string) $transaction->bank_event_type, array('card', 'transfer'), true)) return false;
         if ((string) $candidate['target_type'] !== BankSyncMatchManager::TARGET_SUPPLIER_INVOICE) return false;
-        return !array_diff(array('amount', 'partner', 'date'), $candidate['reason_codes']);
+        return $this->amountFits($candidate) && !array_diff(array('partner', 'date'), $candidate['reason_codes']);
+    }
+
+    /** Equal amount, or for HUF a difference within the rounding tolerance. */
+    private function amountFits(array $candidate)
+    {
+        return (bool) array_intersect(array('amount', 'amount_rounding'), $candidate['reason_codes']);
     }
 
     /**
@@ -258,11 +264,17 @@ class BankSyncCandidateMatcher
      */
     private function findAmbiguity($transaction, array $candidate, array $allCandidates, array $decisions)
     {
+        $isExact = in_array('amount', $candidate['reason_codes'], true);
         foreach ($allCandidates as $other) {
             $key = (string) $other['target_type'].':'.(int) $other['target_id'];
             if ($key === (string) $candidate['target_type'].':'.(int) $candidate['target_id']) continue;
             if (isset($decisions[$key]) && $decisions[$key] === 'rejected') continue;
-            if (!array_diff(array('amount', 'partner'), $other['reason_codes']) || in_array('reference', $other['reason_codes'], true)) return array('code' => 'other_invoice', 'transaction_id' => 0);
+            // An exact amount beats a rounded one, never the other way round.
+            $sameAmount = in_array('amount', $other['reason_codes'], true) || (!$isExact && $this->amountFits($other));
+            $samePartner = isset($other['partner_id']) && (int) $other['partner_id'] === (int) $candidate['partner_id'];
+            // A number typed from another partner's invoice of a different amount is a slip, not a second fit.
+            $isNamed = in_array('reference', $other['reason_codes'], true) && ($samePartner || $this->amountFits($other));
+            if (($sameAmount && in_array('partner', $other['reason_codes'], true)) || $isNamed) return array('code' => 'other_invoice', 'transaction_id' => 0);
         }
 
         if ($this->namesAnotherInvoice($transaction, $candidate)) return array('code' => 'other_reference', 'transaction_id' => 0);
@@ -272,7 +284,8 @@ class BankSyncCandidateMatcher
         $sql .= ' WHERE entity = '.$this->entity.' AND rowid <> '.((int) $transaction->rowid);
         $sql .= " AND bank_event_type = '".$this->db->escape((string) $transaction->bank_event_type)."' AND status = 'new'";
         $sql .= " AND counterparty_name = '".$this->db->escape((string) $transaction->counterparty_name)."'";
-        $sql .= ' AND ABS(amount - ('.((float) $transaction->amount).')) <= 0.5';
+        $tolerance = $isExact ? 0.5 : max(0.5, BankSyncMatchManager::roundingTolerance((string) $transaction->currency));
+        $sql .= ' AND amount < 0 AND ABS(ABS(amount) - '.((float) $candidate['remaining_amount']).') <= '.((float) $tolerance);
         $sql .= $this->dateFilter('booking_date', $date, 14, 14).' ORDER BY booking_date, rowid LIMIT 1';
         $resql = $this->db->query($sql);
         if (!$resql) throw new RuntimeException($this->db->lasterror());
