@@ -305,6 +305,7 @@ php tests/classifier_smoke.php
 php tests/name_matcher_smoke.php
 php tests/account_number_smoke.php
 php tests/reference_smoke.php
+php tests/tax_choice_smoke.php
 ```
 
 GitHub Actions also runs `php -l` against every PHP file on pushes and pull requests.

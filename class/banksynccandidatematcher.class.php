@@ -531,6 +531,13 @@ class BankSyncCandidateMatcher
         return (bool) array_intersect(array_merge(self::PARTNER_PROOFS, array('account')), $codes);
     }
 
+    /** The payee is a configured tax account, or named like the tax authority. */
+    public function looksLikeTax($transaction)
+    {
+        if ($this->mappedTarget($transaction)) return true;
+        return $this->hasAnyToken(BankSyncNameMatcher::normalizeText((string) $transaction->counterparty_name), array('nav', 'ado', 'adoja', 'jarulek', 'szocho', 'szja', 'afa', 'tao', 'hipa', 'iparuzesi', 'onkormanyzat', 'onkormanyzata'));
+    }
+
     /**
      * Business domain configured for the destination account of an outgoing transfer.
      *
@@ -548,12 +555,12 @@ class BankSyncCandidateMatcher
         return null;
     }
 
-    /** @return int Number of transactions scanned */
     /**
      * Looks for candidates of the open transactions, the newest first.
      *
      * @param string $join  Further joins on t, for the condition
      * @param string $where Further condition, from trusted code
+     * @return int Number of transactions scanned
      */
     public function refreshOpenTransactions($userId, $limit = self::SCAN_LIMIT, $join = '', $where = '')
     {

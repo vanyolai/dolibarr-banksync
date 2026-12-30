@@ -15,6 +15,7 @@ require_once __DIR__.'/lib/banksync.lib.php';
 require_once __DIR__.'/class/banksyncschema.class.php';
 require_once __DIR__.'/class/banksynccandidatematcher.class.php';
 require_once __DIR__.'/class/banksyncbulkposting.class.php';
+require_once __DIR__.'/class/banksynctaxcreator.class.php';
 
 $langs->load('banksync@banksync');
 if (!isModEnabled('banksync')) accessforbidden('BankSync module is not enabled.');
@@ -149,6 +150,12 @@ if ($action === 'scan_candidates') {
 $massaction = GETPOST('confirmmassaction', 'alpha') ? GETPOST('massaction', 'aZ09') : '';
 $toselect = GETPOST('toselect', 'array:int');
 $bulkPlan = null;
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && !$clearFilters && $massaction === 'createtax' && !empty($toselect)) {
+    if (!BankSyncTaxCreator::canCreate($user) || GETPOST('token', 'alpha') !== currentToken()) accessforbidden();
+    $_SESSION['banksync_tax_ids'] = $toselect;
+    header('Location: '.dol_buildpath('/banksync/taxcreate.php', 1).'?mainmenu=bank&leftmenu=banksync_transactions&return_state='.rawurlencode(banksyncEncodeReturnState($page, 0, $filters)));
+    exit;
+}
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && !$clearFilters && ($massaction === 'prepost' || $action === 'bulk_post')) {
     if (!$user->hasRight('banksync', 'post') || GETPOST('token', 'alpha') !== currentToken()) accessforbidden();
     if (count($toselect) > getDolGlobalInt('MAIN_LIMIT_FOR_MASS_ACTIONS', 1000)) {
@@ -223,8 +230,11 @@ print '<input type="hidden" name="page" value="'.$page.'">';
 $scanUrl = banksyncListUrl($page, $filters).'&action=scan_candidates&token='.newToken();
 $scanButton = dolGetButtonTitle($langs->trans('BankSyncScanCandidates'), '', 'fa fa-sync-alt', $scanUrl, '', $user->hasRight('banksync', 'import') ? 1 : 0);
 $num = $resql ? min($db->num_rows($resql) + ($page < $totalPages - 1 ? 1 : 0), $limit + 1) : 0;
-$canPostSome = $bulkPlan === null && $user->hasRight('banksync', 'post');
-$massactionbutton = $canPostSome ? $form->selectMassAction('', array('prepost' => img_picto('', 'payment', 'class="pictofixedwidth"').$langs->trans('BankSyncPostNow'))) : '';
+$massActions = array();
+if ($bulkPlan === null && $user->hasRight('banksync', 'post')) $massActions['prepost'] = img_picto('', 'payment', 'class="pictofixedwidth"').$langs->trans('BankSyncPostNow');
+if ($bulkPlan === null && BankSyncTaxCreator::canCreate($user)) $massActions['createtax'] = img_picto('', 'tax', 'class="pictofixedwidth"').$langs->trans('BankSyncTaxCreate');
+$canSelect = !empty($massActions);
+$massactionbutton = $canSelect ? $form->selectMassAction('', $massActions) : '';
 print_barre_liste($title, $page, $_SERVER['PHP_SELF'], $param, $sortfield, $sortorder, $massactionbutton, $num, $totalRows, 'bank', 0, $scanButton, '', $limit, 0, 0, 1);
 
 if ($bulkPlan !== null) {
@@ -307,7 +317,7 @@ $columns = array(
     array('Status', 't.status', ''),
 );
 print '<tr class="liste_titre">';
-$checkAll = $canPostSome ? $form->showCheckAddButtons('checkforselect', 1) : '';
+$checkAll = $canSelect ? $form->showCheckAddButtons('checkforselect', 1) : '';
 if ($conf->main_checkbox_left_column) print getTitleFieldOfList($checkAll, 0, $_SERVER['PHP_SELF'], '', '', '', '', $sortfield, $sortorder, 'center maxwidthsearch ');
 foreach ($columns as $column) print_liste_field_titre($column[0], $_SERVER['PHP_SELF'], $column[1], '', $param, '', $sortfield, $sortorder, $column[2]);
 if (!$conf->main_checkbox_left_column) print getTitleFieldOfList($checkAll, 0, $_SERVER['PHP_SELF'], '', '', '', '', $sortfield, $sortorder, 'center maxwidthsearch ');
@@ -330,7 +340,8 @@ if ($num > 0) {
         $position++;
         if ($position === $standInPosition) print '<tr id="banksync-tx-'.$returnRow.'"'.$scrollStyle.'></tr>';
         // Selectable is what the posting preview would open for as well.
-        $selectable = $canPostSome && ((string) $obj->status === 'matched' || ((string) $obj->bank_event_type === 'bank_fee' && !in_array((string) $obj->status, array('posted', 'ignored'), true)));
+        $selectable = isset($massActions['prepost']) && ((string) $obj->status === 'matched' || ((string) $obj->bank_event_type === 'bank_fee' && !in_array((string) $obj->status, array('posted', 'ignored'), true)));
+        if (isset($massActions['createtax']) && BankSyncTaxCreator::whyNot($obj) === '' && $listMatcher->looksLikeTax($obj)) $selectable = true;
         $checkbox = '<td class="nowrap center">'.($selectable ? '<input id="cb'.(int) $obj->rowid.'" class="flat checkforselect" type="checkbox" name="toselect[]" value="'.(int) $obj->rowid.'">' : '').'</td>';
         print '<tr id="banksync-tx-'.(int) $obj->rowid.'" class="oddeven"'.$scrollStyle.'>'.($conf->main_checkbox_left_column ? $checkbox : '').'<td class="nowrap">'.dol_escape_htmltag(banksyncDateLabel((string) $obj->booking_date)).'</td><td>';
         $eventType = !empty($obj->bank_event_type) ? $obj->bank_event_type : 'other';
