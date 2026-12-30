@@ -10,7 +10,7 @@
  */
 class BankSyncSchema
 {
-    const VERSION = '0.6.10';
+    const VERSION = '0.6.11';
 
     /**
      * @param DoliDB $db Database handler

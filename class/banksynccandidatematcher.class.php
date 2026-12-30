@@ -29,6 +29,11 @@ class BankSyncCandidateMatcher
     /** @var array<int,array<int,string>> */
     private $partnerAccounts = array();
 
+    /** Reason codes that identify the partner beyond doubt. */
+    const PARTNER_PROOFS = array('partner', 'partner_history');
+
+    /** @var array<string,array<string,array<int,array<int,bool>>>> Target type, bank counterparty, partner, transactions */
+    private $partnerHistory = array();
     /** @var array<string,array<int,array{amount:float,transaction_id:int}>> */
     private $reservedAmounts = array();
     /** @var array<string,bool> */
@@ -172,6 +177,8 @@ class BankSyncCandidateMatcher
                 $isUniqueMatch = $isPaymentMatch && $ambiguity === null;
                 $candidate['auto_method'] = $isUniqueMatch ? (in_array('amount', $candidate['reason_codes'], true) ? 'auto-confirm:unique-partner+exact-amount+date' : 'auto-confirm:unique-partner+rounded-amount+date')
                     : (in_array('amount', $candidate['reason_codes'], true) ? 'auto-confirm:exact-amount+reference+identity' : 'auto-confirm:rounded-amount+reference+identity');
+                // Marked, so that a learned match never serves as evidence for the next one.
+                if (in_array('partner_history', $candidate['reason_codes'], true)) $candidate['auto_method'] = BankSyncMatchManager::METHOD_LEARNED.substr((string) $candidate['auto_method'], strlen('auto-confirm:'));
                 if ($autoConfirmCandidate !== null) {
                     $autoConfirmCandidate = false;
                     break;
@@ -267,7 +274,7 @@ class BankSyncCandidateMatcher
     {
         if (!in_array((string) $transaction->bank_event_type, array('card', 'transfer'), true)) return false;
         if ((string) $candidate['target_type'] !== BankSyncMatchManager::TARGET_SUPPLIER_INVOICE) return false;
-        return $this->amountFits($candidate) && !array_diff(array('partner', 'date'), $candidate['reason_codes']);
+        return $this->amountFits($candidate) && in_array('date', $candidate['reason_codes'], true) && array_intersect(self::PARTNER_PROOFS, $candidate['reason_codes']);
     }
 
     /** Equal amount, or for HUF a difference within the rounding tolerance. */
@@ -293,7 +300,7 @@ class BankSyncCandidateMatcher
             $samePartner = isset($other['partner_id']) && (int) $other['partner_id'] === (int) $candidate['partner_id'];
             // A number typed from another partner's invoice of a different amount is a slip, not a second fit.
             $isNamed = in_array('reference', $other['reason_codes'], true) && ($samePartner || $this->amountFits($other));
-            if (($sameAmount && in_array('partner', $other['reason_codes'], true)) || $isNamed) return array('code' => 'other_invoice', 'transaction_id' => 0);
+            if (($sameAmount && array_intersect(self::PARTNER_PROOFS, $other['reason_codes'])) || $isNamed) return array('code' => 'other_invoice', 'transaction_id' => 0);
         }
 
         if ($this->namesAnotherInvoice($transaction, $candidate)) return array('code' => 'other_reference', 'transaction_id' => 0);
@@ -379,7 +386,7 @@ class BankSyncCandidateMatcher
         $codes = isset($candidate['reason_codes']) && is_array($candidate['reason_codes']) ? $candidate['reason_codes'] : array();
         if (!in_array('amount', $codes, true) && !in_array('amount_rounding', $codes, true)) return false;
         if (!in_array('reference', $codes, true)) return false;
-        return in_array('partner', $codes, true) || in_array('account', $codes, true);
+        return (bool) array_intersect(array_merge(self::PARTNER_PROOFS, array('account')), $codes);
     }
 
     /**
@@ -501,7 +508,7 @@ class BankSyncCandidateMatcher
         foreach ($exact as $indexes) {
             if (count($indexes) !== 1) continue;
             $i = $indexes[0];
-            if (!in_array('partner', $rows[$i]['reason_codes'], true) && !in_array('account', $rows[$i]['reason_codes'], true)) continue;
+            if (!array_intersect(array_merge(self::PARTNER_PROOFS, array('account')), $rows[$i]['reason_codes'])) continue;
             $rows[$i]['confidence'] = min(100, $rows[$i]['confidence'] + 15);
             $rows[$i]['reasons'][] = 'Only open invoice of the partner with this amount';
             $rows[$i]['reason_codes'][] = 'amount_unique';
@@ -524,7 +531,7 @@ class BankSyncCandidateMatcher
             $identified = true;
             foreach ($indexes as $i) {
                 $total += (float) $rows[$i]['remaining_amount'];
-                if (!array_intersect(array('partner', 'account'), $rows[$i]['reason_codes'])) $identified = false;
+                if (!array_intersect(array_merge(self::PARTNER_PROOFS, array('account')), $rows[$i]['reason_codes'])) $identified = false;
             }
             if (!$this->moneyEquals($total, abs((float) $transaction->amount))) continue;
             foreach ($indexes as $i) {
@@ -534,7 +541,7 @@ class BankSyncCandidateMatcher
                 $rows[$i]['allocated_amount'] = $rows[$i]['remaining_amount'];
                 $rows[$i]['group_key'] = 'invoices:'.$partnerId;
                 $rows[$i]['auto_confirm_group'] = $identified;
-                $rows[$i]['auto_method'] = 'auto-confirm:named-documents+exact-total';
+                $rows[$i]['auto_method'] = (in_array('partner_history', $rows[$i]['reason_codes'], true) ? BankSyncMatchManager::METHOD_LEARNED : 'auto-confirm:').'named-documents+exact-total';
             }
         }
         return $rows;
@@ -594,7 +601,12 @@ class BankSyncCandidateMatcher
             $score += 35; $reasons[] = 'Counterparty bank account'; $reasonCodes[] = 'account';
         }
         $nameScore = BankSyncNameMatcher::strength((string) $transaction->counterparty_name, (string) $invoice->nom, $isCard);
-        if ($nameScore >= 2) {
+        $history = $nameScore >= 2 ? 0 : $this->partnerHistoryStrength($transaction, $targetType, (int) $invoice->fk_soc);
+        if ($history === 2) {
+            $score += $isCard ? 50 : 20; $reasons[] = 'Earlier matches of this counterparty'; $reasonCodes[] = 'partner_history';
+        } elseif ($history === 1) {
+            $score += $isCard ? 30 : 10; $reasons[] = 'An earlier match of this counterparty'; $reasonCodes[] = 'partner_history_once';
+        } elseif ($nameScore >= 2) {
             $score += $isCard ? 50 : 20; $reasons[] = $isCard ? 'Card merchant name' : 'Counterparty name'; $reasonCodes[] = 'partner';
         } elseif ($nameScore === 1) {
             $score += $isCard ? 30 : 10; $reasons[] = $isCard ? 'Similar card merchant name' : 'Similar counterparty name'; $reasonCodes[] = 'partner_similar';
@@ -909,6 +921,61 @@ class BankSyncCandidateMatcher
             );
         }
         return $rows;
+    }
+
+    /**
+     * What a person decided about the same bank counterparty before: the merchant text (VASUDVAR)
+     * is often a brand that has nothing in common with the name of the invoicing company.
+     *
+     * @return int 0 = nothing, 1 = one match, or several partners behind the name, 2 = at least two
+     *             matches and all of them with this partner
+     */
+    private function partnerHistoryStrength($transaction, $targetType, $partnerId)
+    {
+        if (!isset($this->partnerHistory[$targetType])) $this->loadPartnerHistory($targetType);
+        $strength = 0;
+        foreach ($this->counterpartyKeys($transaction) as $key) {
+            if (empty($this->partnerHistory[$targetType][$key])) continue;
+            $partners = array();
+            foreach ($this->partnerHistory[$targetType][$key] as $id => $transactionIds) {
+                unset($transactionIds[(int) $transaction->rowid]);
+                if ($transactionIds) $partners[$id] = count($transactionIds);
+            }
+            if (!isset($partners[$partnerId])) continue;
+            $strength = max($strength, count($partners) === 1 && $partners[$partnerId] >= 2 ? 2 : 1);
+        }
+        return $strength;
+    }
+
+    private function loadPartnerHistory($targetType)
+    {
+        $this->partnerHistory[$targetType] = array();
+        $table = $targetType === BankSyncMatchManager::TARGET_CUSTOMER_INVOICE ? 'facture' : 'facture_fourn';
+        $sql = 'SELECT t.rowid, t.counterparty_name, t.counterparty_account, t.bank_event_type, f.fk_soc FROM '.$this->db->prefix().'banksync_match AS m';
+        $sql .= ' INNER JOIN '.$this->db->prefix().'banksync_transaction AS t ON t.rowid = m.fk_transaction AND t.entity = m.entity';
+        $sql .= ' INNER JOIN '.$this->db->prefix().$table.' AS f ON f.rowid = m.target_id';
+        $sql .= ' WHERE m.entity = '.$this->entity." AND m.target_type = '".$this->db->escape($targetType)."' AND m.status IN ('confirmed', 'posted')";
+        $sql .= " AND COALESCE(m.match_method, '') NOT LIKE '".$this->db->escape(BankSyncMatchManager::METHOD_LEARNED)."%'";
+        $resql = $this->db->query($sql);
+        if (!$resql) throw new RuntimeException($this->db->lasterror());
+        while ($obj = $this->db->fetch_object($resql)) {
+            foreach ($this->counterpartyKeys($obj) as $key) $this->partnerHistory[$targetType][$key][(int) $obj->fk_soc][(int) $obj->rowid] = true;
+        }
+        $this->db->free($resql);
+    }
+
+    /** @return array<int,string> */
+    private function counterpartyKeys($transaction)
+    {
+        $keys = array();
+        $isCard = (string) $transaction->bank_event_type === 'card';
+        $name = (string) $transaction->counterparty_name;
+        $name = str_replace(' ', '', BankSyncNameMatcher::normalizeCompanyName($isCard ? BankSyncNameMatcher::merchantName($name) : $name));
+        if (strlen($name) >= 3) $keys[] = 'name:'.$name;
+        // Card rows carry a card identifier in the account field.
+        $account = $isCard ? '' : $this->normalizeAccount((string) $transaction->counterparty_account);
+        if ($account !== '') $keys[] = 'account:'.$account;
+        return $keys;
     }
 
     private function partnerAccountMatches($partnerId, $bankAccount)

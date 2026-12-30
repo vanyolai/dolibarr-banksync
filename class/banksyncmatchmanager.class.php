@@ -21,6 +21,9 @@ class BankSyncMatchManager
     const TARGET_INTERNAL_TRANSFER = 'internal_transfer';
     const TARGET_OTHER = 'other';
 
+    /** Start of the match method when the partner is known only from earlier matches. */
+    const METHOD_LEARNED = 'auto-confirm:learned:';
+
     /** @var DoliDB */
     private $db;
     /** @var int */
