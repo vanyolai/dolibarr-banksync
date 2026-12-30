@@ -46,6 +46,7 @@ Notes:
 - Tested with a personal token of a business account in the EU (2026-12-30): balance statements answer 403, also to a signed request, and so do the details of card payments. The list of activities, transfers and quotes are served, so the synchronization is built on those. Only GET requests are sent.
 - `resource.type-resource.id` of an activity equals the id in the CSV export. Both ways use the same provider key and entry ids, so the same movement is stored once.
 - The amount of a card payment in a foreign currency includes the Wise fee, and the API does not tell how much it is. Such an entry is marked, and the CSV import then leaves out the separate fee line.
+- A payment that Wise took from several balances is not read from the activity list, which names only the currencies ("EUR, HUF"). It is reported; the CSV export has one row per balance and brings in each part.
 - An outgoing transfer is split into amount and fee from its quote, and only when transfer and quote add up.
 - What an activity did to the balance is never guessed. Conversions, batch payments and amounts that do not add up are listed for the user, who can bring them in from the CSV export.
 - Activities come in when they are completed. Every run looks back 14 days before the last one, so that pending ones are not lost.
