@@ -18,6 +18,7 @@ if (!$res) {
     die('Include of main fails');
 }
 
+require_once __DIR__.'/lib/banksync.lib.php';
 require_once __DIR__.'/class/banksyncschema.class.php';
 require_once __DIR__.'/class/banksyncaccountmanager.class.php';
 
