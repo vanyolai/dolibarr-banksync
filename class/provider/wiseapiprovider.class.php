@@ -159,7 +159,9 @@ class WiseApiProvider implements BankDataProviderInterface
         $base = array('id' => $id, 'date' => substr($activity['createdOn'], 0, 10), 'type' => (string) $activity['type'],
             'code' => preg_replace('/_TRANSACTION$/', '', $activity['resource']['type']), 'raw' => array('activity' => $activity));
 
-        if (!$primary || !preg_match('/^\d{4}-\d\d-\d\d$/', $base['date'])) {
+        // A payment taken from several balances states only their currencies ("EUR, HUF"), not the amounts.
+        $unclear = !$secondary && self::text(isset($activity['secondaryAmount']) ? $activity['secondaryAmount'] : '') !== '';
+        if (!$primary || $unclear || !preg_match('/^\d{4}-\d\d-\d\d$/', $base['date'])) {
             $this->unsupported[] = $this->describe($activity, $partner);
             return;
         }
