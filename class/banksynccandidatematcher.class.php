@@ -1320,7 +1320,8 @@ class BankSyncCandidateMatcher
         if ($bank === '') return 0;
         foreach ($refs as $ref) {
             $candidate = $this->normalizeReference((string) $ref);
-            if (strlen($candidate) < 4) continue;
+            // Without a digit it is a word, which any bank reference may hold.
+            if (strlen($candidate) < 4 || !preg_match('/\d/', $candidate)) continue;
             if ($bank === $candidate || strpos($bank, $candidate) !== false) return 2;
             if (strlen($candidate) >= 6) {
                 $tail = substr($candidate, -6);
@@ -1384,7 +1385,7 @@ class BankSyncCandidateMatcher
 
     private function normalizeReference($value)
     {
-        return strtoupper(preg_replace('/[^A-Z0-9]/', '', BankSyncNameMatcher::ascii((string) $value)));
+        return preg_replace('/[^A-Z0-9]/', '', strtoupper(BankSyncNameMatcher::ascii((string) $value)));
     }
 
     private function normalizeAccount($value)
