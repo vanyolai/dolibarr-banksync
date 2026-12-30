@@ -14,6 +14,7 @@ require_once __DIR__.'/lib/banksync.lib.php';
 require_once __DIR__.'/class/banksyncschema.class.php';
 require_once __DIR__.'/class/banksyncmatchmanager.class.php';
 require_once __DIR__.'/class/banksynccandidatematcher.class.php';
+require_once __DIR__.'/class/banksyncbulkposting.class.php';
 require_once __DIR__.'/class/banksyncmanualsearch.class.php';
 require_once __DIR__.'/class/banksynctransactionignorer.class.php';
 require_once __DIR__.'/class/banksynctransactioncard.class.php';
@@ -58,6 +59,18 @@ function banksyncCompactDecimalInput($value)
 $entity = (int) $conf->entity;
 $transactionId = GETPOSTINT('id');
 $action = GETPOST('action', 'aZ09');
+
+/** Posts the transaction that the user has just approved in full, if the setup says so. */
+function banksyncPostApproved($db, $entity, $transactionId, $user, $langs)
+{
+    if (BankSyncBulkPosting::mode() === BankSyncBulkPosting::MODE_MANUAL || !$user->hasRight('banksync', 'post')) return false;
+    if (GETPOST('token', 'alpha') !== currentToken()) return false;
+    $row = (new BankSyncCandidateMatcher($db, $entity))->fetchTransaction($transactionId);
+    if (!$row || (string) $row->status !== 'matched') return false;
+    $result = (new BankSyncBulkPosting($db, $entity))->post(array($transactionId), $user);
+    banksyncPostingResultMessages($langs, $result);
+    return !empty($result['posted']);
+}
 $returnState = GETPOST('return_state', 'alphanohtml');
 if ($transactionId <= 0) accessforbidden('Missing transaction id.');
 // Lets the plain menu link lead back to the same place in the list as well.
@@ -101,7 +114,7 @@ try {
             banksyncCheckAllocation($manualSearch, (string) $match->target_type, (int) $match->target_id, $requested !== '' ? $requested : $match->allocated_amount, $transactionId);
         }
         $matchManager->setStatus(GETPOSTINT('match_id'), 'confirmed', $user->id, $transactionId, GETPOST('allocated_amount', 'alphanohtml'));
-        setEventMessages($langs->trans('BankSyncMatchConfirmed'), null, 'mesgs');
+        if (!banksyncPostApproved($db, $entity, $transactionId, $user, $langs)) setEventMessages($langs->trans('BankSyncMatchConfirmed'), null, 'mesgs');
         header('Location: '.banksyncReconcileUrl($transactionId, $returnState)); exit;
     }
     if ($action === 'reject') {
@@ -121,7 +134,7 @@ try {
         if ($matchManager->isCoveredByOthers($transactionId, $targetType, $targetId)) throw new RuntimeException('BankSyncAlreadyFullyMatched');
         banksyncCheckAllocation($manualSearch, $targetType, $targetId, $allocatedAmount, $transactionId);
         $matchManager->upsert($transactionId, $targetType, $targetId, $allocatedAmount, 0, 'manual', 'confirmed', $user->id);
-        setEventMessages($langs->trans('BankSyncManualMatchConfirmed'), null, 'mesgs');
+        if (!banksyncPostApproved($db, $entity, $transactionId, $user, $langs)) setEventMessages($langs->trans('BankSyncManualMatchConfirmed'), null, 'mesgs');
         header('Location: '.banksyncReconcileUrl($transactionId, $returnState)); exit;
     }
 } catch (Exception $e) {

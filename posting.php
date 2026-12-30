@@ -12,6 +12,7 @@ require_once __DIR__.'/lib/banksync.lib.php';
 require_once __DIR__.'/class/banksyncschema.class.php';
 require_once __DIR__.'/class/banksynccandidatematcher.class.php';
 require_once __DIR__.'/class/banksyncpostingservice.class.php';
+require_once __DIR__.'/class/banksyncbulkposting.class.php';
 require_once __DIR__.'/class/banksynctransactioncard.class.php';
 
 $langs->load('banksync@banksync');
@@ -28,6 +29,12 @@ $returnState = GETPOST('return_state', 'alphanohtml');
 if ($transactionId <= 0) accessforbidden('Missing transaction id.');
 
 $matcher = new BankSyncCandidateMatcher($db, (int) $conf->entity);
+$postingManager = new BankSyncPostingManager($db, (int) $conf->entity);
+try {
+    if ($postingManager->releaseDeletedPostings($user->id, $transactionId) > 0) setEventMessages($langs->trans('BankSyncPostingReopened'), null, 'warnings');
+} catch (Exception $e) {
+    setEventMessages($e->getMessage(), null, 'errors');
+}
 $transaction = $matcher->fetchTransaction($transactionId);
 if (!$transaction) accessforbidden('BankSync transaction not found.');
 
@@ -46,12 +53,6 @@ try {
     );
 }
 
-function banksyncPostingMessage($langs, $key)
-{
-    $translated = $langs->trans((string) $key);
-    return $translated === (string) $key ? (string) $key : $translated;
-}
-
 function banksyncPostingOperationLabel($langs, $kind)
 {
     switch ((string) $kind) {
@@ -63,17 +64,6 @@ function banksyncPostingOperationLabel($langs, $kind)
         case BankSyncMatchManager::TARGET_INTERNAL_TRANSFER: return $langs->trans('BankSyncPostingNativeTransfer');
         default: return $langs->trans('BankSyncPostingTargetNotSupportedYet');
     }
-}
-
-function banksyncCanNativePost($user, $kind)
-{
-    if (!$user->hasRight('banksync', 'post')) return false;
-    if ((string) $kind === BankSyncMatchManager::TARGET_CUSTOMER_INVOICE) return $user->hasRight('facture', 'paiement');
-    if ((string) $kind === BankSyncMatchManager::TARGET_SUPPLIER_INVOICE) return ($user->hasRight('fournisseur', 'facture', 'creer') || $user->hasRight('supplier_invoice', 'creer'));
-    if ((string) $kind === BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION || (string) $kind === BankSyncMatchManager::TARGET_VAT) return $user->hasRight('tax', 'charges', 'creer');
-    if ((string) $kind === BankSyncMatchManager::TARGET_BANK_FEE) return $user->hasRight('banque', 'modifier');
-    if ((string) $kind === BankSyncMatchManager::TARGET_INTERNAL_TRANSFER) return $user->hasRight('banque', 'transfer');
-    return false;
 }
 
 function banksyncNativeObjectUrl($type, $id)
@@ -99,9 +89,7 @@ function banksyncPostingSelfUrl($transactionId, $returnState, $extra = '')
     return $url;
 }
 
-$canPost = banksyncCanNativePost($user, (string) $preview['kind']);
-// The rounding difference becomes a various payment of the bank module.
-if (!empty($preview['rounding_adjustment']) && !$user->hasRight('banque', 'modifier')) $canPost = false;
+$canPost = BankSyncBulkPosting::canPost($user, $preview);
 
 if ($action === 'post' && $confirm === 'yes') {
     if (!$canPost) accessforbidden($langs->trans('BankSyncPostingNoPermission'));
@@ -161,6 +149,15 @@ if ($alreadyPosted) {
     if ((int) $existingPosting->fk_bank > 0) print ' · '.$langs->trans('BankSyncPostingBankLine').' #'.((int) $existingPosting->fk_bank);
     print '</div><br>';
 
+    $nativeObjects = array(array((string) $existingPosting->native_object_type, (int) $existingPosting->native_object_id));
+    foreach ($preview['posting_items'] as $item) $nativeObjects[] = array((string) $item->native_object_type, (int) $item->native_object_id);
+    foreach ($nativeObjects as $native) {
+        if ($postingManager->nativeExists($native[0], $native[1])) continue;
+        // One object is left at least, otherwise the transaction would have been reopened above.
+        print '<div class="warning">'.$langs->trans('BankSyncPostingPartlyDeleted').'</div>';
+        break;
+    }
+
     if (!empty($preview['posting_items']) && count($preview['posting_items']) > 1) {
         print '<div class="div-table-responsive"><table class="noborder centpercent">';
         print '<tr class="liste_titre"><th>'.$langs->trans('BankSyncPostingNativeObject').'</th><th class="right">'.$langs->trans('Amount').'</th><th class="right">'.$langs->trans('BankSyncPostingBankLine').'</th></tr>';
@@ -190,8 +187,9 @@ if (!empty($preview['errors'])) {
 if (!empty($preview['warnings'])) {
     print '<div class="warning">';
     foreach (array_unique($preview['warnings']) as $message) print '<div>'.dol_escape_htmltag(banksyncPostingMessage($langs, $message)).'</div>';
-    if (!empty($preview['transfer_existing_line'])) {
-        $line = $preview['transfer_existing_line'];
+    foreach (array('transfer_existing_line', 'possible_duplicate') as $lineKey) {
+        if (empty($preview[$lineKey])) continue;
+        $line = $preview[$lineKey];
         print '<div><a href="'.dol_buildpath('/compta/bank/line.php?rowid='.(int) $line['line_id'], 1).'">'.$langs->trans('BankSyncPostingBankLine').' #'.((int) $line['line_id']).'</a> ('.dol_escape_htmltag(banksyncDateLabel((string) $line['date'])).')</div>';
     }
     print '</div>';

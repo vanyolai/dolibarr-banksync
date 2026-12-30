@@ -11,7 +11,7 @@ consumer prefix:  htdocs/custom/banksync
 subtree mode:     squashed
 ```
 
-Current production/integration version: **0.6.14**.
+Current production/integration version: **0.6.15**.
 
 ## Architectural model
 
@@ -26,7 +26,7 @@ provider
  -> scored reconciliation candidates
  -> human confirmation
  -> posting preview
- -> explicit posting
+ -> posting (one by one, from the list, or on confirmation)
  -> native Dolibarr objects
 ```
 
@@ -79,7 +79,7 @@ Important current restrictions intentionally block unsafe posting:
 4. Implement salary posting through `PaymentSalary`.
 5. Implement social-contribution/tax posting through native workflows.
 6. Add an unmatched-generic-bank workflow.
-7. Add explicit reversal/unposting assistance while preserving audit history.
+7. Add a button that reverses a posting; so far the native payment has to be deleted in Dolibarr, after which the transaction reopens.
 8. Add Wise API provider.
 9. Add CAMT.053 / MT940 providers.
 

@@ -1,6 +1,8 @@
 <?php
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
+require_once __DIR__.'/banksyncmatchmanager.class.php';
+
 /**
  * Persists BankSync-owned posting metadata and enforces one native posting per
  * staged bank transaction.
@@ -10,6 +12,18 @@
  */
 class BankSyncPostingManager
 {
+    /** Core tables of the native objects that a posting can create. */
+    const NATIVE_TABLES = array(
+        'payment' => 'paiement',
+        'payment_supplier' => 'paiementfourn',
+        'payment_social' => 'paiementcharge',
+        'payment_vat' => 'payment_vat',
+        'payment_various' => 'payment_various',
+        'bank_transfer' => 'bank',
+    );
+    /** The native objects were deleted in Dolibarr; the row stays for its history and may be used again. */
+    const STATUS_REVERSED = 'reversed';
+
     /** @var DoliDB */
     private $db;
     /** @var int */
@@ -26,12 +40,87 @@ class BankSyncPostingManager
     {
         $sql = 'SELECT rowid, fk_transaction, posting_kind, native_object_type, native_object_id, fk_bank, status, error_message, date_creation, date_posted, fk_user_create, fk_user_post';
         $sql .= ' FROM '.$this->db->prefix().'banksync_posting';
-        $sql .= ' WHERE entity = '.$this->entity.' AND fk_transaction = '.((int) $transactionId).' LIMIT 1';
+        $sql .= ' WHERE entity = '.$this->entity.' AND fk_transaction = '.((int) $transactionId)." AND status <> '".self::STATUS_REVERSED."' LIMIT 1";
         $resql = $this->db->query($sql);
         if (!$resql) throw new RuntimeException($this->db->lasterror());
         $obj = $this->db->fetch_object($resql);
         $this->db->free($resql);
         return $obj ?: null;
+    }
+
+    /**
+     * Reopens posted transactions whose payment was deleted in Dolibarr. Their matches count as
+     * confirmed again, so that the transaction can be posted anew or matched to something else.
+     * As long as one of several native objects is left, the transaction stays posted.
+     *
+     * @param int $transactionId 0 = all transactions
+     * @return int Number of reopened transactions
+     */
+    public function releaseDeletedPostings($userId, $transactionId = 0)
+    {
+        $gone = array();
+        foreach (self::NATIVE_TABLES as $type => $table) {
+            $sql = 'SELECT p.rowid, p.fk_transaction, p.native_object_type, p.native_object_id, p.fk_bank, p.date_posted';
+            $sql .= ' FROM '.$this->db->prefix().'banksync_posting AS p';
+            $sql .= ' LEFT JOIN '.$this->db->prefix().$table.' AS n ON n.rowid = p.native_object_id';
+            $sql .= ' WHERE p.entity = '.$this->entity." AND p.status = 'posted' AND p.native_object_type = '".$this->db->escape($type)."'";
+            $sql .= ' AND n.rowid IS NULL';
+            if ((int) $transactionId > 0) $sql .= ' AND p.fk_transaction = '.((int) $transactionId);
+            $resql = $this->db->query($sql);
+            if (!$resql) throw new RuntimeException($this->db->lasterror());
+            while ($obj = $this->db->fetch_object($resql)) $gone[] = $obj;
+            $this->db->free($resql);
+        }
+
+        $released = 0;
+        foreach ($gone as $posting) {
+            $items = $this->getItemsForPosting((int) $posting->rowid);
+            foreach ($items as $item) {
+                if ($this->nativeExists((string) $item->native_object_type, (int) $item->native_object_id)) continue 2;
+            }
+            $this->reverse($posting, $items, $userId);
+            $released++;
+        }
+        return $released;
+    }
+
+    /** True when the native object of a posting or posting item is still there; unknown types count as existing. */
+    public function nativeExists($type, $id)
+    {
+        if (!isset(self::NATIVE_TABLES[$type])) return true;
+        $resql = $this->db->query('SELECT rowid FROM '.$this->db->prefix().self::NATIVE_TABLES[$type].' WHERE rowid = '.((int) $id));
+        if (!$resql) throw new RuntimeException($this->db->lasterror());
+        $found = $this->db->num_rows($resql) > 0;
+        $this->db->free($resql);
+        return $found;
+    }
+
+    /** @param object[] $items */
+    private function reverse($posting, array $items, $userId)
+    {
+        $objects = array((string) $posting->native_object_type.' #'.(int) $posting->native_object_id.' (bank #'.(int) $posting->fk_bank.')');
+        foreach ($items as $item) $objects[] = (string) $item->native_object_type.' #'.(int) $item->native_object_id.' (bank #'.(int) $item->fk_bank.')';
+        $history = 'reversed '.dol_print_date(dol_now(), 'dayhourrfc').', user #'.(int) $userId.', posted '.(string) $posting->date_posted.': '.implode(', ', array_unique($objects));
+        $prefix = $this->db->prefix();
+        $id = (int) $posting->fk_transaction;
+        $this->db->begin('BankSync posting reversal');
+        try {
+            foreach (array(
+                'UPDATE '.$prefix."banksync_posting SET status = '".self::STATUS_REVERSED."', native_object_type = NULL, native_object_id = NULL, fk_bank = NULL,"
+                    ." error_message = CONCAT(COALESCE(CONCAT(error_message, '\n'), ''), '".$this->db->escape($history)."')"
+                    .' WHERE rowid = '.((int) $posting->rowid).' AND entity = '.$this->entity,
+                'DELETE FROM '.$prefix.'banksync_posting_item WHERE fk_posting = '.((int) $posting->rowid).' AND entity = '.$this->entity,
+                'UPDATE '.$prefix."banksync_match SET status = 'confirmed', fk_user_modif = ".((int) $userId).' WHERE fk_transaction = '.$id.' AND entity = '.$this->entity." AND status = 'posted'",
+                'UPDATE '.$prefix."banksync_transaction SET status = 'new' WHERE rowid = ".$id.' AND entity = '.$this->entity." AND status = 'posted'",
+            ) as $sql) {
+                if (!$this->db->query($sql)) throw new RuntimeException($this->db->lasterror());
+            }
+            (new BankSyncMatchManager($this->db, $this->entity))->syncTransactionStatus($id);
+            $this->db->commit('BankSync posting reversal');
+        } catch (Throwable $e) {
+            $this->db->rollback('BankSync posting reversal');
+            throw $e;
+        }
     }
 
     /** @return array<int,object> */
@@ -70,6 +159,19 @@ class BankSyncPostingManager
         $this->db->free($resql);
         if ($transaction && (string) $transaction->status === 'ignored') throw new RuntimeException('BankSyncPostingTransactionIgnored');
 
+        $sql = 'SELECT rowid FROM '.$this->db->prefix().'banksync_posting';
+        $sql .= ' WHERE entity = '.$this->entity.' AND fk_transaction = '.((int) $transactionId)." AND status = '".self::STATUS_REVERSED."' FOR UPDATE";
+        $resql = $this->db->query($sql);
+        if (!$resql) throw new RuntimeException($this->db->lasterror());
+        $reversed = $this->db->fetch_object($resql);
+        $this->db->free($resql);
+        if ($reversed) {
+            $sql = 'UPDATE '.$this->db->prefix()."banksync_posting SET status = 'processing', posting_kind = '".$this->db->escape((string) $postingKind)."'";
+            $sql .= ' WHERE rowid = '.((int) $reversed->rowid);
+            if (!$this->db->query($sql)) throw new RuntimeException($this->db->lasterror());
+            return (int) $reversed->rowid;
+        }
+
         $sql = 'INSERT INTO '.$this->db->prefix().'banksync_posting (';
         $sql .= 'entity, fk_transaction, posting_kind, status, date_creation, fk_user_create';
         $sql .= ') VALUES (';
@@ -101,7 +203,7 @@ class BankSyncPostingManager
         $sql .= " native_object_type = '".$this->db->escape((string) $nativeType)."'";
         $sql .= ', native_object_id = '.((int) $nativeId);
         $sql .= ', fk_bank = '.((int) $bankLineId);
-        $sql .= ", status = 'posted', error_message = NULL";
+        $sql .= ", status = 'posted'";
         $sql .= ", date_posted = '".$this->db->idate(dol_now())."'";
         $sql .= ', fk_user_post = '.((int) $userId);
         $sql .= ' WHERE rowid = '.((int) $postingId).' AND entity = '.$this->entity;

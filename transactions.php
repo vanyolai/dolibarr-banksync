@@ -14,6 +14,7 @@ require_once DOL_DOCUMENT_ROOT.'/core/class/html.form.class.php';
 require_once __DIR__.'/lib/banksync.lib.php';
 require_once __DIR__.'/class/banksyncschema.class.php';
 require_once __DIR__.'/class/banksynccandidatematcher.class.php';
+require_once __DIR__.'/class/banksyncbulkposting.class.php';
 
 $langs->load('banksync@banksync');
 if (!isModEnabled('banksync')) accessforbidden('BankSync module is not enabled.');
@@ -85,11 +86,30 @@ if ($action === 'scan_candidates') {
         $matcher = new BankSyncCandidateMatcher($db, $entity);
         $scanned = $matcher->refreshOpenTransactions($user->id);
         setEventMessages($langs->trans('BankSyncTransactionsScanned', $scanned), null, 'mesgs');
+        if (BankSyncBulkPosting::mode() === BankSyncBulkPosting::MODE_AUTO && $user->hasRight('banksync', 'post')) {
+            banksyncPostingResultMessages($langs, (new BankSyncBulkPosting($db, $entity))->post($matcher->reconciledByScan(), $user));
+        }
     } catch (Exception $e) {
         setEventMessages($langs->trans('BankSyncCandidateSearchFailed', $e->getMessage()), null, 'errors');
     }
     header('Location: '.banksyncListUrl($page, $filters));
     exit;
+}
+
+// Mass posting, with Dolibarr's own mass action: select, look at the summary, confirm.
+$massaction = GETPOST('confirmmassaction', 'alpha') ? GETPOST('massaction', 'aZ09') : '';
+$toselect = GETPOST('toselect', 'array:int');
+$bulkPlan = null;
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && !$clearFilters && ($massaction === 'prepost' || $action === 'bulk_post')) {
+    if (!$user->hasRight('banksync', 'post') || GETPOST('token', 'alpha') !== currentToken()) accessforbidden();
+    if (count($toselect) > getDolGlobalInt('MAIN_LIMIT_FOR_MASS_ACTIONS', 1000)) {
+        setEventMessages($langs->trans('TooManyRecordForMassAction', getDolGlobalInt('MAIN_LIMIT_FOR_MASS_ACTIONS', 1000)), null, 'errors');
+    } elseif (!empty($toselect)) {
+        if (function_exists('set_time_limit')) set_time_limit(600);
+        $bulkPosting = new BankSyncBulkPosting($db, $entity);
+        if ($action !== 'bulk_post') $bulkPlan = $bulkPosting->plan($toselect, $user);
+        elseif (GETPOST('confirm', 'alpha') === 'yes') banksyncPostingResultMessages($langs, $bulkPosting->post($toselect, $user));
+    }
 }
 
 // A plain menu click right after a review leads back to where the list was left, once.
@@ -100,7 +120,7 @@ if ($lastReturnState !== '' && $_SERVER['REQUEST_METHOD'] === 'GET' && !array_di
     exit;
 }
 // Filters are kept in the URL, so that the browser's back button returns to the list without resending a form.
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && $bulkPlan === null) {
     header('Location: '.banksyncListUrl($page, $filters));
     exit;
 }
@@ -188,7 +208,40 @@ print '<input type="hidden" name="page" value="'.$page.'">';
 $scanUrl = banksyncListUrl($page, $filters).'&action=scan_candidates&token='.newToken();
 $scanButton = dolGetButtonTitle($langs->trans('BankSyncScanCandidates'), '', 'fa fa-sync-alt', $scanUrl, '', $user->hasRight('banksync', 'import') ? 1 : 0);
 $num = $resql ? min($db->num_rows($resql) + ($page < $totalPages - 1 ? 1 : 0), $limit + 1) : 0;
-print_barre_liste($title, $page, $_SERVER['PHP_SELF'], $param, $sortfield, $sortorder, '', $num, $totalRows, 'bank', 0, $scanButton, '', $limit, 0, 0, 1);
+$canPostSome = $bulkPlan === null && $user->hasRight('banksync', 'post');
+$massactionbutton = $canPostSome ? $form->selectMassAction('', array('prepost' => img_picto('', 'payment', 'class="pictofixedwidth"').$langs->trans('BankSyncPostNow'))) : '';
+print_barre_liste($title, $page, $_SERVER['PHP_SELF'], $param, $sortfield, $sortorder, $massactionbutton, $num, $totalRows, 'bank', 0, $scanButton, '', $limit, 0, 0, 1);
+
+if ($bulkPlan !== null) {
+    // Only what the summary shows as ready is sent on, whatever is selected in the list.
+    foreach (array_keys($bulkPlan['ready']) as $id) print '<input type="hidden" name="toselect[]" value="'.$id.'">';
+    $totals = array();
+    foreach ($bulkPlan['ready'] as $entry) {
+        $key = (string) $entry['preview']['kind'].'|'.(string) $entry['transaction']->currency;
+        if (!isset($totals[$key])) $totals[$key] = array(0, 0.0);
+        $totals[$key][0]++;
+        $totals[$key][1] += (float) $entry['transaction']->amount;
+    }
+    if (!empty($totals)) {
+        print '<div class="div-table-responsive-no-min"><table class="noborder centpercent"><tr class="liste_titre"><th>'.$langs->trans('BankSyncBulkReady').'</th><th class="right">'.$langs->trans('Number').'</th><th class="right">'.$langs->trans('Amount').'</th></tr>';
+        foreach ($totals as $key => $total) {
+            list($kind, $currency) = explode('|', $key);
+            print '<tr class="oddeven"><td>'.$langs->trans('BankSyncTarget_'.$kind).'</td><td class="right">'.$total[0].'</td><td class="right nowraponall amount">'.price($total[1]).' '.dol_escape_htmltag($currency).'</td></tr>';
+        }
+        print '</table></div>';
+    }
+    if (!empty($bulkPlan['skipped'])) {
+        print '<div class="div-table-responsive-no-min"><table class="noborder centpercent"><tr class="liste_titre"><th>'.$langs->trans('BankSyncBulkSkipped').'</th><th class="right">'.$langs->trans('Amount').'</th><th>'.$langs->trans('Reason').'</th></tr>';
+        foreach ($bulkPlan['skipped'] as $id => $entry) {
+            $row = $entry['transaction'];
+            print '<tr class="oddeven"><td><a href="'.dol_escape_htmltag(banksyncTransactionUrl('posting', $id)).'">'.dol_escape_htmltag(banksyncDateLabel((string) $row->booking_date).' '.(string) $row->counterparty_name).'</a></td>';
+            print '<td class="right nowraponall amount">'.price($row->amount).' '.dol_escape_htmltag((string) $row->currency).'</td><td>'.dol_escape_htmltag(banksyncPostingMessage($langs, $entry['reason'])).'</td></tr>';
+        }
+        print '</table></div>';
+    }
+    if (!empty($bulkPlan['ready'])) print $form->formconfirm($_SERVER['PHP_SELF'], $langs->trans('BankSyncPostConfirmTitle'), $langs->trans('BankSyncBulkConfirmQuestion', count($bulkPlan['ready'])), 'bulk_post', null, 'yes', 0, 200, 500, 1);
+    else print '<div class="warning">'.$langs->trans('BankSyncBulkNothingReady').'</div>';
+}
 
 $filterValue = function ($key) use ($filters) { return dol_escape_htmltag(isset($filters[$key]) ? $filters[$key] : ''); };
 $eventTypes = array();
@@ -230,9 +283,10 @@ $columns = array(
     array('Status', 't.status', ''),
 );
 print '<tr class="liste_titre">';
-if ($conf->main_checkbox_left_column) print getTitleFieldOfList('', 0, $_SERVER['PHP_SELF'], '', '', '', '', $sortfield, $sortorder, 'center maxwidthsearch ');
+$checkAll = $canPostSome ? $form->showCheckAddButtons('checkforselect', 1) : '';
+if ($conf->main_checkbox_left_column) print getTitleFieldOfList($checkAll, 0, $_SERVER['PHP_SELF'], '', '', '', '', $sortfield, $sortorder, 'center maxwidthsearch ');
 foreach ($columns as $column) print_liste_field_titre($column[0], $_SERVER['PHP_SELF'], $column[1], '', $param, '', $sortfield, $sortorder, $column[2]);
-if (!$conf->main_checkbox_left_column) print getTitleFieldOfList('', 0, $_SERVER['PHP_SELF'], '', '', '', '', $sortfield, $sortorder, 'center maxwidthsearch ');
+if (!$conf->main_checkbox_left_column) print getTitleFieldOfList($checkAll, 0, $_SERVER['PHP_SELF'], '', '', '', '', $sortfield, $sortorder, 'center maxwidthsearch ');
 print '</tr>';
 
 $listMatcher = new BankSyncCandidateMatcher($db, $entity);
@@ -251,7 +305,10 @@ if ($num > 0) {
     foreach ($rows as $obj) {
         $position++;
         if ($position === $standInPosition) print '<tr id="banksync-tx-'.$returnRow.'"'.$scrollStyle.'></tr>';
-        print '<tr id="banksync-tx-'.(int) $obj->rowid.'" class="oddeven"'.$scrollStyle.'>'.($conf->main_checkbox_left_column ? '<td></td>' : '').'<td class="nowrap">'.dol_escape_htmltag(banksyncDateLabel((string) $obj->booking_date)).'</td><td>';
+        // Selectable is what the posting preview would open for as well.
+        $selectable = $canPostSome && ((string) $obj->status === 'matched' || ((string) $obj->bank_event_type === 'bank_fee' && !in_array((string) $obj->status, array('posted', 'ignored'), true)));
+        $checkbox = '<td class="nowrap center">'.($selectable ? '<input id="cb'.(int) $obj->rowid.'" class="flat checkforselect" type="checkbox" name="toselect[]" value="'.(int) $obj->rowid.'">' : '').'</td>';
+        print '<tr id="banksync-tx-'.(int) $obj->rowid.'" class="oddeven"'.$scrollStyle.'>'.($conf->main_checkbox_left_column ? $checkbox : '').'<td class="nowrap">'.dol_escape_htmltag(banksyncDateLabel((string) $obj->booking_date)).'</td><td>';
         $eventType = !empty($obj->bank_event_type) ? $obj->bank_event_type : 'other';
         print dol_escape_htmltag($langs->trans('BankSyncEventType_'.$eventType));
         if (!empty($obj->dolibarr_payment_code)) print '<br><span class="opacitymedium small">'.dol_escape_htmltag($obj->dolibarr_payment_code).'</span>';
@@ -302,7 +359,7 @@ if ($num > 0) {
         $sp = banksyncTransactionStatusPresentation($langs, (string) $obj->status);
         print '<span class="badge '.dol_escape_htmltag($sp['class']).'">'.dol_escape_htmltag($sp['label']).'</span>';
         if ((string) $obj->status === 'ignored' && trim((string) $obj->ignore_note) !== '') print '<br><span class="small opacitymedium">'.dol_escape_htmltag((string) $obj->ignore_note).'</span>';
-        print '</td>'.($conf->main_checkbox_left_column ? '' : '<td></td>').'</tr>';
+        print '</td>'.($conf->main_checkbox_left_column ? '' : $checkbox).'</tr>';
     }
 }
 
