@@ -57,6 +57,7 @@ class BankSyncCandidateMatcher
         if (!$transaction) throw new RuntimeException('BankSync transaction not found.');
 
         $this->matchManager->clearSuggested($transactionId);
+        if ($this->matchManager->releaseDeletedTargets($userId, $transactionId) > 0) $transaction = $this->fetchTransaction($transactionId);
         if ((string) $transaction->bank_event_type === 'bank_fee' || (string) $transaction->status === 'ignored') return array();
 
         $preservedDecisions = array();
@@ -411,6 +412,8 @@ class BankSyncCandidateMatcher
     /** @return int Number of transactions scanned */
     public function refreshOpenTransactions($userId, $limit = 1000)
     {
+        // First, as it reopens transactions that count as reconciled.
+        $this->matchManager->releaseDeletedTargets($userId);
         $sql = 'SELECT t.rowid FROM '.$this->db->prefix().'banksync_transaction AS t';
         $sql .= ' WHERE t.entity = '.$this->entity;
         $sql .= ' AND t.fk_bank IS NULL';
