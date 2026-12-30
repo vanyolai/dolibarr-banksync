@@ -163,7 +163,7 @@ class BankSyncImporter
         $sql .= ' FROM '.$this->db->prefix().'banksync_transaction';
         $sql .= ' WHERE fk_import = '.((int) $importId).' AND entity = '.$this->entity;
         $sql .= " AND ((bank_event_type IS NULL OR bank_event_type = '')";
-        $sql .= " OR (provider = 'binx_csv' AND transaction_code IN ('CHRG', 'DMCT', 'CAPA', 'PPCF')))";
+        $sql .= " OR (provider = 'binx_csv' AND transaction_code IN ('CHRG', 'DMCT', 'CDPT', 'ITRF', 'CAPA', 'PPCF')))";
         $resql = $this->db->query($sql);
         if (!$resql) {
             throw new RuntimeException($this->db->lasterror());

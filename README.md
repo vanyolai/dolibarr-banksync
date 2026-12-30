@@ -16,7 +16,7 @@ The first provider is **BinX CSV**. The module currently:
 - discovers provider source accounts and maps them explicitly to native Dolibarr bank accounts;
 - proposes exact account-number/IBAN matches but requires manual confirmation before posting;
 - classifies bank events separately from reconciliation targets (`transfer`, `card`, `direct_debit`, `bank_fee`, `cash`, `conversion`, etc.);
-- maps known BinX codes (`CDPT`, `DMCT`, `CAPA`, `CHRG`, `PPCF`) to provider-neutral event types and compatible native Dolibarr payment codes;
+- maps known BinX codes (`CDPT`, `DMCT`, `ITRF`, `CAPA`, `CHRG`, `PPCF`) to provider-neutral event types and compatible native Dolibarr payment codes;
 - searches native Dolibarr customer invoices, supplier invoices, salaries and social-contribution/tax entries for reconciliation candidates;
 - scores candidates using amount, document reference, counterparty bank account, normalized name and date proximity;
 - uses merchant-aware matching for card transactions where provider merchant text differs from the legal partner name;
@@ -144,6 +144,7 @@ Current exact BinX mappings:
 ```text
 CDPT -> transfer -> VIR
 DMCT -> transfer -> VIR
+ITRF -> transfer -> VIR
 CAPA -> card     -> CB
 CHRG -> bank_fee
 PPCF -> bank_fee / card fee -> CB when posted

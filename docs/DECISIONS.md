@@ -22,6 +22,8 @@ Current exact BinX mappings:
 
 - `CDPT` -> transfer -> Dolibarr payment code `VIR`
 - `DMCT` -> transfer -> Dolibarr payment code `VIR`
+- `ITRF` (electronic money sent to another BinX account) -> transfer -> Dolibarr payment code `VIR`
+- A transaction of an unknown kind is posted as `VIR`, so that a new bank code does not block it.
 - `CAPA` -> card -> Dolibarr payment code `CB`
 - `CHRG` -> bank fee -> no direct payment code; posting may inherit the payment mode from its grouped companion transaction, otherwise falls back to `VIR`
 - `PPCF` -> card fee -> native bank-fee posting uses payment code `CB`

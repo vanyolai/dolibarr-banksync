@@ -34,6 +34,15 @@ if ($creditTransfer->bankEventType !== 'transfer' || $creditTransfer->dolibarrPa
     $failures[] = 'CDPT classification';
 }
 
+$walletTransfer = new BankTransaction();
+$walletTransfer->provider = 'binx_csv';
+$walletTransfer->transactionCode = 'ITRF';
+$walletTransfer->transactionType = 'E-pénz küldés';
+$classifier->classify($walletTransfer);
+if ($walletTransfer->bankEventType !== 'transfer' || $walletTransfer->dolibarrPaymentCode !== 'VIR') {
+    $failures[] = 'ITRF classification';
+}
+
 $card = new BankTransaction();
 $card->provider = 'binx_csv';
 $card->transactionCode = 'CAPA';
