@@ -284,3 +284,5 @@ BankSyncAutoBlocker_other_invoice=Nincs automatikusan jóváhagyva: egy másik n
 BankSyncAutoBlocker_other_reference=Nincs automatikusan jóváhagyva: a közlemény a partner egy másik számláját nevezi meg.
 BankSyncAutoBlockerOpenOther=Másik tétel megnyitása
 BankSyncTargetTaxes=Adók
+BankSyncAutoBlocker_partly_confirmed_elsewhere=Nincs automatikusan jóváhagyva: a hátralék egy részét egy másik banki tétel már fedezi, a fennmaradó összeg ezt már nem tartalmazza.
+BankSyncAllocationTakenElsewhere=Ennek a bizonylatnak egy részét vagy egészét más banki tétel már fedezi, és ennél az összegnél kevesebb maradt belőle.

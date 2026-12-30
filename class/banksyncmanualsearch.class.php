@@ -16,6 +16,9 @@ class BankSyncManualSearch
     /** @var int */
     private $entity;
 
+    /** @var array<int,array{amount:float,transaction_id:int}> */
+    private $reservedAmounts = array();
+
     public function __construct($db, $entity)
     {
         $this->db = $db;
@@ -26,6 +29,7 @@ class BankSyncManualSearch
     public function search($transaction, $targetType, $query = '', $limit = 30)
     {
         $limit = max(1, min(100, (int) $limit));
+        $this->loadReservedAmounts($targetType, (int) $transaction->rowid);
         switch ((string) $targetType) {
             case BankSyncMatchManager::TARGET_CUSTOMER_INVOICE:
                 return $this->searchCustomerInvoices($transaction, $query, $limit);
@@ -45,10 +49,11 @@ class BankSyncManualSearch
     }
 
     /** @return array<string,mixed>|null */
-    public function fetchTarget($targetType, $targetId)
+    public function fetchTarget($targetType, $targetId, $transactionId = 0)
     {
         $targetId = (int) $targetId;
         if ($targetId <= 0) return null;
+        $this->loadReservedAmounts($targetType, (int) $transactionId);
 
         switch ((string) $targetType) {
             case BankSyncMatchManager::TARGET_CUSTOMER_INVOICE:
@@ -74,7 +79,7 @@ class BankSyncManualSearch
                 if (!$resql) return null;
                 $obj = $this->db->fetch_object($resql); $this->db->free($resql);
                 if (!$obj) return null;
-                $remaining = max(0, (float) $obj->amount - (float) $obj->paid_amount);
+                $remaining = max(0, (float) $obj->amount - (float) $obj->paid_amount - $this->reservedAmount((int) $obj->rowid));
                 $name = trim((string) $obj->firstname.' '.(string) $obj->lastname);
                 return array(
                     'target_type' => BankSyncMatchManager::TARGET_SALARY,
@@ -97,7 +102,7 @@ class BankSyncManualSearch
                 if (!$resql) return null;
                 $obj = $this->db->fetch_object($resql); $this->db->free($resql);
                 if (!$obj) return null;
-                $remaining = max(0, (float) $obj->amount - (float) $obj->paid_amount);
+                $remaining = max(0, (float) $obj->amount - (float) $obj->paid_amount - $this->reservedAmount((int) $obj->rowid));
                 return array(
                     'target_type' => BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION,
                     'target_id' => (int) $obj->rowid,
@@ -121,7 +126,7 @@ class BankSyncManualSearch
                 if (!$resql) return null;
                 $obj = $this->db->fetch_object($resql); $this->db->free($resql);
                 if (!$obj) return null;
-                $remaining = max(0, (float) $obj->amount - (float) $obj->paid_amount);
+                $remaining = max(0, (float) $obj->amount - (float) $obj->paid_amount - $this->reservedAmount((int) $obj->rowid));
                 return array(
                     'target_type' => BankSyncMatchManager::TARGET_VAT,
                     'target_id' => (int) $obj->rowid,
@@ -133,6 +138,18 @@ class BankSyncManualSearch
                 );
         }
         return null;
+    }
+
+    /** What other payments took by confirmation, before their posting. */
+    private function loadReservedAmounts($targetType, $transactionId)
+    {
+        $this->reservedAmounts = (string) $targetType === BankSyncMatchManager::TARGET_INTERNAL_TRANSFER ? array()
+            : (new BankSyncMatchManager($this->db, $this->entity))->getReservedAmounts($targetType, $transactionId);
+    }
+
+    public function reservedAmount($targetId)
+    {
+        return isset($this->reservedAmounts[$targetId]) ? $this->reservedAmounts[$targetId]['amount'] : 0.0;
     }
 
     private function searchCustomerInvoices($transaction, $query, $limit)
@@ -164,7 +181,7 @@ class BankSyncManualSearch
         if (!$resql) return $rows;
         $bankAmount = abs((float) $transaction->amount);
         while ($obj = $this->db->fetch_object($resql)) {
-            $remaining = max(0, (float) $obj->total_ttc - (float) $obj->paid_amount);
+            $remaining = max(0, (float) $obj->total_ttc - (float) $obj->paid_amount - $this->reservedAmount((int) $obj->rowid));
             if ($remaining <= 0.00001) continue;
             $preferred = isset($obj->{$preferredRefField}) ? trim((string) $obj->{$preferredRefField}) : '';
             $ref = $preferred !== '' ? $preferred : (string) $obj->ref;
@@ -194,7 +211,7 @@ class BankSyncManualSearch
         if (!$resql) return null;
         $obj = $this->db->fetch_object($resql); $this->db->free($resql);
         if (!$obj) return null;
-        $remaining = max(0, (float) $obj->total_ttc - (float) $obj->paid_amount);
+        $remaining = max(0, (float) $obj->total_ttc - (float) $obj->paid_amount - $this->reservedAmount((int) $obj->rowid));
         $preferred = isset($obj->{$preferredRefField}) ? trim((string) $obj->{$preferredRefField}) : '';
         return array(
             'target_type' => $targetType,
@@ -250,7 +267,7 @@ class BankSyncManualSearch
         if (!$resql) return array();
         $rows = array(); $bankAmount = abs((float) $transaction->amount);
         while ($obj = $this->db->fetch_object($resql)) {
-            $remaining = max(0, (float) $obj->amount - (float) $obj->paid_amount);
+            $remaining = max(0, (float) $obj->amount - (float) $obj->paid_amount - $this->reservedAmount((int) $obj->rowid));
             if ($remaining <= 0.00001) continue;
             $name = trim((string) $obj->firstname.' '.(string) $obj->lastname);
             $periodDate = trim((string) $obj->period_end) !== '' ? (string) $obj->period_end : (trim((string) $obj->period_start) !== '' ? (string) $obj->period_start : (string) $obj->payment_date);
@@ -291,7 +308,7 @@ class BankSyncManualSearch
         if (!$resql) return array();
         $rows = array(); $bankAmount = abs((float) $transaction->amount);
         while ($obj = $this->db->fetch_object($resql)) {
-            $remaining = max(0, (float) $obj->amount - (float) $obj->paid_amount);
+            $remaining = max(0, (float) $obj->amount - (float) $obj->paid_amount - $this->reservedAmount((int) $obj->rowid));
             if ($remaining <= 0.00001) continue;
             $rows[] = array(
                 'target_type' => BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION,
@@ -328,7 +345,7 @@ class BankSyncManualSearch
         if (!$resql) return array();
         $rows = array(); $bankAmount = abs((float) $transaction->amount);
         while ($obj = $this->db->fetch_object($resql)) {
-            $remaining = max(0, (float) $obj->amount - (float) $obj->paid_amount);
+            $remaining = max(0, (float) $obj->amount - (float) $obj->paid_amount - $this->reservedAmount((int) $obj->rowid));
             if ($remaining <= 0.00001) continue;
             $rows[] = array(
                 'target_type' => BankSyncMatchManager::TARGET_VAT,
