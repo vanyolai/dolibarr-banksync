@@ -2,6 +2,20 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
 /**
+ * Show database dates in the format of the user's language (translation key FormatDateShort).
+ * Works on period labels too ("2026-11-01 – 2026-11-30"); other text is left as it is.
+ *
+ * @param string $value Text holding zero or more YYYY-MM-DD dates, with or without a time
+ * @return string
+ */
+function banksyncDateLabel($value)
+{
+    return preg_replace_callback('/(\d{4})-(\d{2})-(\d{2})(?: \d{2}:\d{2}:\d{2})?/', function ($m) {
+        return dol_print_date(dol_mktime(12, 0, 0, (int) $m[2], (int) $m[3], (int) $m[1], 'gmt'), 'day', 'gmt');
+    }, (string) $value);
+}
+
+/**
  * Return BankSync admin tabs.
  *
  * @return array<int,array<int,string>>

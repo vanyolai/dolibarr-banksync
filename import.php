@@ -19,6 +19,7 @@ if (!$res) {
 }
 
 require_once DOL_DOCUMENT_ROOT.'/core/lib/files.lib.php';
+require_once __DIR__.'/lib/banksync.lib.php';
 require_once __DIR__.'/class/banksyncschema.class.php';
 require_once __DIR__.'/class/provider/binxcsvprovider.class.php';
 require_once __DIR__.'/class/banksyncimporter.class.php';
@@ -142,7 +143,7 @@ if ($statement !== null && $lastResult !== null) {
     print '<table class="border centpercent">';
     print '<tr><td class="titlefield">'.$langs->trans('BankSyncAccount').'</td><td>'.dol_escape_htmltag($statement->accountNumber).'</td></tr>';
     print '<tr><td>'.$langs->trans('Currency').'</td><td>'.dol_escape_htmltag($statement->currency).'</td></tr>';
-    print '<tr><td>'.$langs->trans('BankSyncPeriod').'</td><td>'.dol_escape_htmltag($statement->periodStart).' - '.dol_escape_htmltag($statement->periodEnd).'</td></tr>';
+    print '<tr><td>'.$langs->trans('BankSyncPeriod').'</td><td>'.dol_escape_htmltag(banksyncDateLabel($statement->periodStart)).' - '.dol_escape_htmltag(banksyncDateLabel($statement->periodEnd)).'</td></tr>';
     print '<tr><td>'.$langs->trans('BankSyncTransactions').'</td><td>'.count($statement->transactions).'</td></tr>';
     print '<tr><td>'.$langs->trans('BankSyncImported').'</td><td>'.((int) $lastResult['imported_count']).'</td></tr>';
     print '<tr><td>'.$langs->trans('BankSyncSkipped').'</td><td>'.((int) $lastResult['skipped_count']).'</td></tr>';

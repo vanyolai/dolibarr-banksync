@@ -183,7 +183,7 @@ if (empty($observed)) {
         print '<tr class="oddeven"><td>'.dol_escape_htmltag((string) $row->counterparty_account).'</td>';
         print '<td>'.dol_escape_htmltag((string) $row->counterparty_name).'</td>';
         print '<td>'.dol_escape_htmltag($kindLabel).'</td>';
-        print '<td>'.dol_escape_htmltag((string) $row->last_date).'</td>';
+        print '<td>'.dol_escape_htmltag(banksyncDateLabel((string) $row->last_date)).'</td>';
         print '<td class="right">'.((int) $row->tx_count).'</td>';
         print '<td class="right"><a class="button" href="'.dol_escape_htmltag($prefillUrl).'">'.$langs->trans('BankSyncUseForMapping').'</a></td></tr>';
     }
