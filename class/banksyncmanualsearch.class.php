@@ -181,8 +181,10 @@ class BankSyncManualSearch
         if (!$resql) return $rows;
         $bankAmount = abs((float) $transaction->amount);
         while ($obj = $this->db->fetch_object($resql)) {
-            $remaining = max(0, (float) $obj->total_ttc - (float) $obj->paid_amount - $this->reservedAmount((int) $obj->rowid));
-            if ($remaining <= 0.00001) continue;
+            $remaining = BankSyncMatchManager::openAmount((float) $obj->total_ttc, (float) $obj->paid_amount + $this->reservedAmount((int) $obj->rowid));
+            if (abs($remaining) <= 0.00001) continue;
+            // A credit note lowers a payment in the usual direction. Its refund is a different case.
+            if ($remaining < 0 && ((float) $transaction->amount > 0) !== ($targetType === BankSyncMatchManager::TARGET_CUSTOMER_INVOICE)) continue;
             $preferred = isset($obj->{$preferredRefField}) ? trim((string) $obj->{$preferredRefField}) : '';
             $ref = $preferred !== '' ? $preferred : (string) $obj->ref;
             $rows[] = array(
@@ -211,7 +213,7 @@ class BankSyncManualSearch
         if (!$resql) return null;
         $obj = $this->db->fetch_object($resql); $this->db->free($resql);
         if (!$obj) return null;
-        $remaining = max(0, (float) $obj->total_ttc - (float) $obj->paid_amount - $this->reservedAmount((int) $obj->rowid));
+        $remaining = BankSyncMatchManager::openAmount((float) $obj->total_ttc, (float) $obj->paid_amount + $this->reservedAmount((int) $obj->rowid));
         $preferred = isset($obj->{$preferredRefField}) ? trim((string) $obj->{$preferredRefField}) : '';
         return array(
             'target_type' => $targetType,

@@ -229,7 +229,7 @@ It stores the native object type/id and the created native bank-line id. A secon
 The first native-posting milestone intentionally blocks:
 
 - foreign-currency transactions (until an explicit exchange-rate workflow exists);
-- credit-note settlement (until signed allocations are implemented);
+- refund of a credit note, that is, money in the opposite direction;
 - mixed native target types in one transaction;
 - invoice allocations spanning multiple third parties in one native payment;
 - non-zero rounding differences even if they are within reconciliation tolerance;
@@ -303,7 +303,7 @@ GitHub Actions also runs `php -l` against every PHP file on pushes and pull requ
 
 1. Validate native customer/supplier invoice posting against real full and partial payments.
 2. Validate `PaymentVarious` bank-fee posting and settle the accounting account with the accountant.
-3. Implement signed credit-note settlement components.
+3. Implement the refund of a credit note.
 4. Implement native salary posting through `PaymentSalary`.
 5. Implement native social-contribution/tax posting through the corresponding Dolibarr workflow.
 6. Add controlled internal-transfer and unmatched-generic-bank workflows.

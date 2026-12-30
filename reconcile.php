@@ -39,8 +39,11 @@ function banksyncReconcileUrl($transactionId, $returnState = '')
 function banksyncCheckAllocation(BankSyncManualSearch $search, $targetType, $targetId, $amount, $transactionId)
 {
     $target = $search->fetchTarget($targetType, $targetId, $transactionId);
-    if (!$target || $search->reservedAmount((int) $targetId) <= 0) return;
-    if ((float) price2num($amount) - (float) $target['remaining_amount'] > 0.00001) throw new RuntimeException('BankSyncAllocationTakenElsewhere');
+    if (!$target) return;
+    $amount = (float) price2num($amount);
+    if ($amount * (float) $target['remaining_amount'] < 0) throw new RuntimeException('BankSyncAllocationWrongSign');
+    if (abs($search->reservedAmount((int) $targetId)) <= 0.00001) return;
+    if (!BankSyncMatchManager::allocationFits($amount, (float) $target['remaining_amount'])) throw new RuntimeException('BankSyncAllocationTakenElsewhere');
 }
 
 function banksyncCompactDecimalInput($value)
@@ -143,6 +146,8 @@ try {
         $candidates[] = $target;
         $candidateKeys[$key] = true;
     }
+    // The search above may have confirmed a match and changed the status.
+    $transaction = $matcher->fetchTransaction($transactionId);
     $allocationSummary = $matchManager->getAllocationSummary($transactionId);
     if ($manualRequested && (string) $transaction->bank_event_type !== 'bank_fee') $manualResults = $manualSearch->search($transaction, $manualType, $manualQuery, 30);
 } catch (Exception $e) {

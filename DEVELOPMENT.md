@@ -11,7 +11,7 @@ consumer prefix:  htdocs/custom/banksync
 subtree mode:     squashed
 ```
 
-Current production/integration version: **0.6.8**.
+Current production/integration version: **0.6.9**.
 
 ## Architectural model
 
@@ -57,7 +57,7 @@ Implemented:
 
 Important current restrictions intentionally block unsafe posting:
 - foreign currency without explicit rate workflow;
-- credit-note settlement;
+- refund of a credit note (money in the opposite direction);
 - mixed target types;
 - multiple third parties in one payment;
 - non-zero tolerated rounding difference;
@@ -76,7 +76,7 @@ Important current restrictions intentionally block unsafe posting:
 
 1. Validate native customer/supplier posting against representative full and partial payments.
 2. Validate bank-fee posting and agree accounting account policy.
-3. Implement signed credit-note settlement components.
+3. Implement the refund of a credit note.
 4. Implement salary posting through `PaymentSalary`.
 5. Implement social-contribution/tax posting through native workflows.
 6. Add an unmatched-generic-bank workflow.
