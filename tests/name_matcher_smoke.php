@@ -15,6 +15,9 @@ $cases = array(
     array('MYSOFT KFT', 'MySoft Számítástechnikai Kft.', false, 2),
     array('DSC Hungária Kft.', 'DSC Hungária Kft.', false, 2),
     array('Riel Elektronikai Kft.', 'RIEL Elektronikai Korlátolt Felelősségű Társaság', false, 2),
+    array('SIMPLEP*anrodiszlec', 'ANRO Épületdíszítés Kft.', true, 1),
+    array('SIMPLEP*autoszerviz', 'Autó Alkatrész Kft.', true, 0),
+    array('anrodiszlec', 'ANRO Épületdíszítés Kft.', false, 0),
     array('Alfa Kft.', 'Korlátolt Felelősségű Társaság', false, 0),
 );
 

@@ -60,7 +60,7 @@ Important current restrictions intentionally block unsafe posting:
 - refund of a credit note (money in the opposite direction);
 - mixed target types;
 - multiple third parties in one payment;
-- non-zero tolerated rounding difference;
+- tolerated rounding difference of contributions and VAT, and of invoices while its accounts are not set;
 - allocation beyond current outstanding balance.
 
 ## Development rules

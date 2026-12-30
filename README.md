@@ -232,7 +232,7 @@ The first native-posting milestone intentionally blocks:
 - refund of a credit note, that is, money in the opposite direction;
 - mixed native target types in one transaction;
 - invoice allocations spanning multiple third parties in one native payment;
-- non-zero rounding differences even if they are within reconciliation tolerance;
+- rounding differences of contributions and VAT, and of invoices until the two rounding accounts are set in BankSync setup;
 - allocations that exceed the invoice's current outstanding amount.
 
 If Dolibarr Accounting is enabled, bank-fee posting requires an explicit **Bank fee accounting account** in BankSync setup. The value must be agreed with the accountant; BankSync does not guess an accounting account.

@@ -22,10 +22,19 @@ if (!$user->admin) {
     accessforbidden();
 }
 
+// Constant => language key of its label; the help text is the same key with "Help".
+$accountSettings = array(
+    'BANKSYNC_BANK_FEE_ACCOUNTANCY_CODE' => 'BankSyncBankFeeAccountancyCode',
+    'BANKSYNC_ROUNDING_LOSS_ACCOUNTANCY_CODE' => 'BankSyncRoundingLossAccountancyCode',
+    'BANKSYNC_ROUNDING_GAIN_ACCOUNTANCY_CODE' => 'BankSyncRoundingGainAccountancyCode',
+);
+
 $action = GETPOST('action', 'aZ09');
 if ($action === 'save') {
-    $feeAccount = GETPOST('BANKSYNC_BANK_FEE_ACCOUNTANCY_CODE', 'alphanohtml');
-    $resconst = dolibarr_set_const($db, 'BANKSYNC_BANK_FEE_ACCOUNTANCY_CODE', trim((string) $feeAccount), 'chaine', 0, '', (int) $conf->entity);
+    $resconst = 1;
+    foreach (array_keys($accountSettings) as $name) {
+        if (dolibarr_set_const($db, $name, trim((string) GETPOST($name, 'alphanohtml')), 'chaine', 0, '', (int) $conf->entity) <= 0) $resconst = -1;
+    }
     if ($resconst > 0) {
         setEventMessages($langs->trans('BankSyncSetupSaved'), null, 'mesgs');
     } else {
@@ -47,8 +56,10 @@ print '<tr class="liste_titre"><th>'.$langs->trans('Parameter').'</th><th>'.$lan
 print '<tr class="oddeven"><td>'.$langs->trans('BankSyncVersion').'</td><td>'.dol_escape_htmltag(BankSyncSchema::VERSION).'</td></tr>';
 print '<tr class="oddeven"><td>'.$langs->trans('BankSyncAvailableProviders').'</td><td>BinX CSV</td></tr>';
 print '<tr class="oddeven"><td>'.$langs->trans('BankSyncPostingMode').'</td><td>'.$langs->trans('BankSyncNativePostingMode').'</td></tr>';
-print '<tr class="oddeven"><td>'.$langs->trans('BankSyncBankFeeAccountancyCode').'<br><span class="opacitymedium">'.$langs->trans('BankSyncBankFeeAccountancyCodeHelp').'</span></td>';
-print '<td><input type="text" class="minwidth200" name="BANKSYNC_BANK_FEE_ACCOUNTANCY_CODE" value="'.dol_escape_htmltag(getDolGlobalString('BANKSYNC_BANK_FEE_ACCOUNTANCY_CODE')).'"></td></tr>';
+foreach ($accountSettings as $name => $labelKey) {
+    print '<tr class="oddeven"><td>'.$langs->trans($labelKey).'<br><span class="opacitymedium">'.$langs->trans($labelKey.'Help').'</span></td>';
+    print '<td><input type="text" class="minwidth200" name="'.$name.'" value="'.dol_escape_htmltag(getDolGlobalString($name)).'"></td></tr>';
+}
 print '</table>';
 print '<div class="center"><button type="submit" class="button button-save">'.$langs->trans('Save').'</button></div>';
 print '</form>';
