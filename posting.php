@@ -99,6 +99,8 @@ function banksyncPostingSelfUrl($transactionId, $returnState, $extra = '')
 }
 
 $canPost = banksyncCanNativePost($user, (string) $preview['kind']);
+// The rounding difference becomes a various payment of the bank module.
+if (!empty($preview['rounding_adjustment']) && !$user->hasRight('banque', 'modifier')) $canPost = false;
 
 if ($action === 'post' && $confirm === 'yes') {
     if (!$canPost) accessforbidden($langs->trans('BankSyncPostingNoPermission'));
@@ -212,7 +214,10 @@ if (empty($preview['rows'])) {
 }
 print '</table></div>';
 
-if (abs((float) $preview['rounding_difference']) > 0.00001) {
+if (!empty($preview['rounding_adjustment'])) {
+    $rounding = $preview['rounding_adjustment'];
+    print '<br><div class="info">'.$langs->trans($rounding['is_loss'] ? 'BankSyncPostingRoundingLoss' : 'BankSyncPostingRoundingGain', price($rounding['amount']).' '.(string) $preview['currency'], (string) $rounding['accountancy_code']).'</div>';
+} elseif (abs((float) $preview['rounding_difference']) > 0.00001) {
     print '<br><div class="warning">'.$langs->trans('BankSyncRoundingDifference').': <strong>'.price(abs((float) $preview['rounding_difference'])).' '.dol_escape_htmltag((string) $preview['currency']).'</strong></div>';
 }
 

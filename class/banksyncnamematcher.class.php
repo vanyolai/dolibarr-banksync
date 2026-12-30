@@ -15,6 +15,7 @@ class BankSyncNameMatcher
         if ($isCard) {
             $merchant = self::merchantName($bankName);
             if ($merchant !== '' && self::merchantMatches($merchant, $targetName)) return 2;
+            if (self::startsWithFirstWord($merchant, $targetName)) return 1;
             $bankName = $merchant;
         }
         $a = self::normalizeCompanyName($bankName);
@@ -53,6 +54,16 @@ class BankSyncNameMatcher
             array_shift($words);
         }
         return false;
+    }
+
+    /** "anrodiszlec" starts with the first word of "ANRO Épületdíszítés Kft.": a hint, not a proof. */
+    private static function startsWithFirstWord($merchant, $targetName)
+    {
+        $words = explode(' ', self::normalizeCompanyName($targetName));
+        // Everyday first words say nothing about the company.
+        $common = array('auto', 'buda', 'budapest', 'elso', 'euro', 'europa', 'global', 'haza', 'hazai', 'hungaria', 'hungary', 'inter', 'magyar', 'online', 'pest', 'super', 'szuper', 'uzlet');
+        if (strlen($words[0]) < 4 || in_array($words[0], $common, true)) return false;
+        return strpos(str_replace(' ', '', self::normalizeCompanyName($merchant)), $words[0]) === 0;
     }
 
     public static function normalizeCompanyName($value)

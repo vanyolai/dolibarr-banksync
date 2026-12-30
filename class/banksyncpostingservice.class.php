@@ -68,6 +68,7 @@ class BankSyncPostingService
             'warnings' => array(),
             'errors' => array(),
             'rounding_difference' => 0.0,
+            'rounding_adjustment' => null,
             'thirdparty_id' => 0,
             'bank_fee_accountancy_code' => '',
             'existing_posting' => null,
@@ -139,7 +140,6 @@ class BankSyncPostingService
         $summary = $this->matchManager->getAllocationSummary((int) $transaction->rowid);
         $preview['rounding_difference'] = (float) $summary['rounding_difference'];
         if (!$existingIsPosted && empty($summary['balanced'])) $preview['errors'][] = 'BankSyncPostingTransactionNotBalanced';
-        if (!$existingIsPosted && abs((float) $summary['rounding_difference']) > 0.00001) $preview['errors'][] = 'BankSyncPostingRoundingPolicyRequired';
 
         $settlements = array();
         foreach ($this->matchManager->getForTransaction((int) $transaction->rowid) as $match) {
@@ -155,6 +155,10 @@ class BankSyncPostingService
         }
 
         $targetType = (string) $settlements[0]->target_type;
+        if (!$existingIsPosted && abs((float) $summary['rounding_difference']) > 0.00001
+            && !in_array($targetType, array(BankSyncMatchManager::TARGET_CUSTOMER_INVOICE, BankSyncMatchManager::TARGET_SUPPLIER_INVOICE), true)) {
+            $preview['errors'][] = 'BankSyncPostingRoundingPolicyRequired';
+        }
         if ($targetType === BankSyncMatchManager::TARGET_INTERNAL_TRANSFER) {
             return $this->buildTransferPreview($transaction, $settlements, $preview, $existingIsPosted);
         }
@@ -256,6 +260,7 @@ class BankSyncPostingService
             $preview['rows'][] = array(
                 'target_type' => $targetType,
                 'target_id' => (int) $match->target_id,
+                'match_id' => (int) $match->rowid,
                 'ref' => $ref,
                 'label' => $label,
                 'thirdparty' => $label,
@@ -264,6 +269,7 @@ class BankSyncPostingService
                 'remaining_after' => $remainingAfter,
                 'url' => $url,
             );
+            if (!$existingIsPosted && BankSyncMatchManager::isUnpayableFraction($remainingAfter)) $preview['warnings'][] = 'BankSyncPostingFractionSettled';
         }
 
         if (!$existingIsPosted && $targetType === BankSyncMatchManager::TARGET_CUSTOMER_INVOICE && (float) $transaction->amount < 0) $preview['errors'][] = 'BankSyncPostingUnexpectedDirection';
@@ -273,8 +279,57 @@ class BankSyncPostingService
         if ($targetType === BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION && count($preview['rows']) > 1) $preview['warnings'][] = 'BankSyncPostingSocialContributionSplitBankLines';
         if ($targetType === BankSyncMatchManager::TARGET_VAT && count($preview['rows']) > 1) $preview['warnings'][] = 'BankSyncPostingVatSplitBankLines';
 
+        if (!$existingIsPosted && in_array($targetType, array(BankSyncMatchManager::TARGET_CUSTOMER_INVOICE, BankSyncMatchManager::TARGET_SUPPLIER_INVOICE), true)) {
+            $preview = $this->planRounding($transaction, $preview);
+        }
+
         $preview['thirdparty_id'] = $thirdpartyId;
         $preview['postable'] = empty($preview['errors']);
+        return $preview;
+    }
+
+    /**
+     * The bank moved up to the rounding tolerance more or less than the invoice total. The invoice
+     * is paid in full, and the difference becomes a separate various payment on the account that
+     * the accountant named. The two bank lines together give the bank amount.
+     *
+     * @return array<string,mixed>
+     */
+    private function planRounding($transaction, array $preview)
+    {
+        $difference = (float) $preview['rounding_difference'];
+        $isIncoming = (float) $transaction->amount > 0;
+        $shortRow = null;
+        if (abs($difference) <= 0.00001) {
+            // Less was paid: the allocation is the paid amount, and the rest is still open.
+            $short = array();
+            foreach ($preview['rows'] as $i => $row) {
+                $left = (float) $row['remaining_after'];
+                if ($left > 0.00001 && $left <= BankSyncMatchManager::roundingTolerance((string) $transaction->currency) + 0.00001 && !BankSyncMatchManager::isUnpayableFraction($left)) $short[] = $i;
+            }
+            if (count($short) !== 1) return $preview;
+            $shortRow = $short[0];
+            $difference = -(float) $preview['rows'][$shortRow]['remaining_after'];
+        }
+
+        // More money out or less money in than invoiced is a loss, the opposite is a gain.
+        $isLoss = $isIncoming ? $difference < 0 : $difference > 0;
+        $code = trim(getDolGlobalString($isLoss ? 'BANKSYNC_ROUNDING_LOSS_ACCOUNTANCY_CODE' : 'BANKSYNC_ROUNDING_GAIN_ACCOUNTANCY_CODE'));
+        if ($code === '') {
+            if ($shortRow === null) $preview['errors'][] = 'BankSyncPostingRoundingAccountRequired';
+            else $preview['warnings'][] = 'BankSyncPostingRoundingLeavesOpen';
+            return $preview;
+        }
+        if (isModEnabled('accounting')) {
+            $accountingAccount = new AccountingAccount($this->db);
+            if ($accountingAccount->fetch(0, $code, 1) <= 0 || empty($accountingAccount->active)) $preview['errors'][] = 'BankSyncPostingRoundingAccountInvalid';
+        }
+        if ($shortRow !== null) {
+            $preview['rows'][$shortRow]['allocated_amount'] -= $difference;
+            $preview['rows'][$shortRow]['remaining_after'] = 0.0;
+            $preview['rounding_difference'] = $difference;
+        }
+        $preview['rounding_adjustment'] = array('amount' => abs($difference), 'difference' => $difference, 'is_loss' => $isLoss, 'accountancy_code' => $code);
         return $preview;
     }
 
@@ -305,6 +360,9 @@ class BankSyncPostingService
                 throw new RuntimeException('BankSyncPostingTargetNotSupportedYet');
             }
 
+            $this->settleFractions($preview, $user);
+            if (!empty($preview['rounding_adjustment'])) $native['items'] = $this->postRounding($transaction, $preview, $native, $user);
+
             if (!empty($native['items']) && is_array($native['items'])) {
                 foreach ($native['items'] as $item) {
                     $this->postingManager->addItem(
@@ -333,6 +391,42 @@ class BankSyncPostingService
         } catch (Throwable $e) {
             $this->db->rollback('BankSync native posting');
             throw $e;
+        }
+    }
+
+    /** @return array<int,array<string,mixed>> Posting items: the invoice payment and the rounding difference */
+    private function postRounding($transaction, array $preview, array $native, $user)
+    {
+        global $langs;
+        $langs->load('banksync@banksync');
+        $rounding = $preview['rounding_adjustment'];
+        $label = $langs->transnoentitiesnoconv('BankSyncRoundingDifference').' '.implode(', ', array_column($preview['rows'], 'ref'));
+        $payment = $this->createVariousPayment($transaction, $preview, $user, $rounding['amount'], $rounding['is_loss'] ? 0 : 1, dol_trunc($label, 250), $rounding['accountancy_code']);
+
+        // Keep the match in step with the payment, which covers the whole invoice.
+        $paid = 0.0;
+        foreach ($preview['rows'] as $row) {
+            $paid += (float) $row['allocated_amount'];
+            $this->matchManager->setStatus((int) $row['match_id'], 'confirmed', (int) $user->id, (int) $transaction->rowid, number_format((float) $row['allocated_amount'], 8, '.', ''));
+        }
+        return array(
+            array('native_object_type' => $native['native_object_type'], 'native_object_id' => $native['native_object_id'], 'bank_line_id' => $native['bank_line_id'], 'amount' => $paid),
+            array('native_object_type' => 'payment_various', 'native_object_id' => (int) $payment->id, 'bank_line_id' => (int) $payment->fk_bank, 'amount' => (float) $rounding['difference']),
+        );
+    }
+
+    /** Dolibarr closes a document only at a difference of exactly zero, so close it when just a fraction of a forint is left. */
+    private function settleFractions(array $preview, $user)
+    {
+        foreach ($preview['rows'] as $row) {
+            if ($row['remaining_after'] === null || !BankSyncMatchManager::isUnpayableFraction($row['remaining_after'])) continue;
+            $type = (string) $row['target_type'];
+            if ($type === BankSyncMatchManager::TARGET_CUSTOMER_INVOICE) $target = new Facture($this->db);
+            elseif ($type === BankSyncMatchManager::TARGET_SUPPLIER_INVOICE) $target = new FactureFournisseur($this->db);
+            elseif ($type === BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION) $target = new ChargeSociales($this->db);
+            elseif ($type === BankSyncMatchManager::TARGET_VAT) $target = new Tva($this->db);
+            else continue;
+            if ($target->fetch((int) $row['target_id']) <= 0 || $target->setPaid($user) < 0) throw new RuntimeException('BankSyncPostingFractionSettleFailed');
         }
     }
 
@@ -464,26 +558,34 @@ class BankSyncPostingService
     /** @return array<string,mixed> */
     private function postBankFee($transaction, $preview, $user)
     {
+        $label = trim((string) $transaction->transaction_type) !== '' ? (string) $transaction->transaction_type : 'Bank fee';
+        $payment = $this->createVariousPayment($transaction, $preview, $user, abs((float) $transaction->amount), ((float) $transaction->amount < 0) ? 0 : 1, $label, (string) $preview['bank_fee_accountancy_code']);
+        return array('native_object_type' => 'payment_various', 'native_object_id' => (int) $payment->id, 'bank_line_id' => (int) $payment->fk_bank, 'items' => array());
+    }
+
+    /** Dolibarr creates and links the bank line of a various payment. $sens: 0 = money out, 1 = money in. */
+    private function createVariousPayment($transaction, $preview, $user, $amount, $sens, $label, $accountancyCode)
+    {
         $payment = new PaymentVarious($this->db);
         $payment->fk_account = (int) $preview['bank_account_id'];
         $payment->accountid = $payment->fk_account;
         $payment->datep = $this->sqlDateToTimestamp((string) $preview['booking_date']);
         $payment->datev = $payment->datep;
-        $payment->amount = abs((float) $transaction->amount);
-        $payment->label = trim((string) $transaction->transaction_type) !== '' ? (string) $transaction->transaction_type : 'Bank fee';
+        $payment->amount = (float) $amount;
+        $payment->label = (string) $label;
         $payment->note_private = $this->auditNote($transaction);
         $payment->note = $payment->note_private;
         $payment->type_payment = (int) $preview['payment_mode_id'];
         $payment->num_payment = $this->bankReference($transaction);
         $payment->fk_user_author = (int) $user->id;
-        $payment->accountancy_code = (string) $preview['bank_fee_accountancy_code'];
+        $payment->accountancy_code = (string) $accountancyCode;
         $payment->subledger_account = '';
-        $payment->sens = ((float) $transaction->amount < 0) ? 0 : 1;
+        $payment->sens = (int) $sens;
         $paymentId = $payment->create($user);
         if ($paymentId <= 0) throw new RuntimeException($payment->error ? $payment->error : 'BankSyncPostingPaymentCreateFailed');
         if ($payment->fetch($paymentId, $user) <= 0) throw new RuntimeException('BankSyncPostingPaymentFetchFailed');
         if ((int) $payment->fk_bank <= 0) throw new RuntimeException('BankSyncPostingBankLineCreateFailed');
-        return array('native_object_type' => 'payment_various', 'native_object_id' => (int) $paymentId, 'bank_line_id' => (int) $payment->fk_bank, 'items' => array());
+        return $payment;
     }
 
     /**

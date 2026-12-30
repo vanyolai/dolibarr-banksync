@@ -38,7 +38,7 @@ class BankSyncMatchManager
         $targetId = (int) $targetId;
         $confidence = max(0, min(100, (int) $confidence));
         $status = in_array($status, array('suggested', 'confirmed', 'rejected', 'posted'), true) ? $status : 'suggested';
-        $allocatedAmount = $this->normalizeAmount($allocatedAmount);
+        $allocatedAmount = $this->allocationFor($transactionId, $allocatedAmount);
         if ($transactionId <= 0 || $targetId <= 0 || trim((string) $targetType) === '') {
             throw new InvalidArgumentException('Invalid reconciliation target.');
         }
@@ -69,7 +69,7 @@ class BankSyncMatchManager
         if ($existing) {
             if ((string) $existing->status !== 'suggested') return (int) $existing->rowid;
             $sql = 'UPDATE '.$this->db->prefix().'banksync_match SET';
-            $sql .= " allocated_amount = '".$this->db->escape($this->normalizeAmount($allocatedAmount))."'";
+            $sql .= " allocated_amount = '".$this->db->escape($this->allocationFor($transactionId, $allocatedAmount))."'";
             $sql .= ', confidence = '.max(0, min(100, (int) $confidence));
             $sql .= ", match_method = '".$this->db->escape((string) $method)."'";
             $sql .= ', fk_user_modif = '.((int) $userId);
@@ -107,7 +107,7 @@ class BankSyncMatchManager
         $sql = 'UPDATE '.$this->db->prefix().'banksync_match';
         $sql .= " SET status = '".$this->db->escape($status)."', fk_user_modif = ".((int) $userId);
         if ($allocatedAmount !== null && $allocatedAmount !== '') {
-            $sql .= ", allocated_amount = '".$this->db->escape($this->normalizeAmount($allocatedAmount))."'";
+            $sql .= ", allocated_amount = '".$this->db->escape($this->allocationFor($actualTransactionId, $allocatedAmount))."'";
         }
         $sql .= ' WHERE rowid = '.((int) $matchId).' AND entity = '.$this->entity;
         if (!$this->db->query($sql)) throw new RuntimeException($this->db->lasterror());
@@ -212,7 +212,7 @@ class BankSyncMatchManager
         $sql .= ') VALUES (';
         $sql .= $this->entity.', '.((int) $transactionId);
         $sql .= ", '".$this->db->escape((string) $targetType)."', ".((int) $targetId);
-        $sql .= ", '".$this->db->escape($this->normalizeAmount($allocatedAmount))."'";
+        $sql .= ", '".$this->db->escape($this->allocationFor($transactionId, $allocatedAmount))."'";
         $sql .= ', '.max(0, min(100, (int) $confidence));
         $sql .= ", '".$this->db->escape((string) $method)."'";
         $sql .= ", '".$this->db->escape((string) $status)."'";
@@ -249,6 +249,8 @@ class BankSyncMatchManager
     public static function openAmount($total, $used)
     {
         $left = (float) $total - (float) $used;
+        // No bank transfer can settle a fraction of a forint, so nothing is open any more.
+        if (abs((float) $used) > 0.00001 && self::isUnpayableFraction($left)) return 0.0;
         return (float) $total < 0 ? min(0.0, $left) : max(0.0, $left);
     }
 
@@ -257,7 +259,27 @@ class BankSyncMatchManager
     {
         $allocated = (float) $allocated;
         $open = (float) $open;
-        return $allocated < 0 ? $allocated >= min(0.0, $open) - 0.00001 : $allocated <= max(0.0, $open) + 0.00001;
+        $excess = $allocated < 0 ? min(0.0, $open) - $allocated : $allocated - max(0.0, $open);
+        // A whole-forint payment may exceed a total like 34,694.98 by the missing fraction.
+        return $excess <= 0.00001 || (self::isWhole($allocated) && self::isUnpayableFraction($excess));
+    }
+
+    /** True for a difference smaller than the forint, the smallest amount a bank can move. */
+    public static function isUnpayableFraction($amount)
+    {
+        global $conf;
+        return strtoupper((string) $conf->currency) === 'HUF' && abs((float) $amount) > 0.00001 && abs((float) $amount) < 0.99999;
+    }
+
+    private static function isWhole($amount)
+    {
+        return abs((float) $amount - round((float) $amount)) <= 0.00001;
+    }
+
+    /** Whole forints for a bank transaction in whole forints; every other amount is left alone. */
+    public static function wholeAmount($amount, $bankAmount, $currency)
+    {
+        return strtoupper(trim((string) $currency)) === 'HUF' && self::isWhole($bankAmount) ? round((float) $amount) : (float) $amount;
     }
 
     public static function roundingTolerance($currency)
@@ -265,6 +287,19 @@ class BankSyncMatchManager
         $currency = strtoupper(trim((string) $currency));
         if ($currency === 'HUF') return 1.0;
         return 0.01;
+    }
+
+    /** The amount to store for a transaction, see wholeAmount(). */
+    private function allocationFor($transactionId, $value)
+    {
+        $value = $this->normalizeAmount($value);
+        $sql = 'SELECT amount, currency FROM '.$this->db->prefix().'banksync_transaction';
+        $sql .= ' WHERE rowid = '.((int) $transactionId).' AND entity = '.$this->entity;
+        $resql = $this->db->query($sql);
+        if (!$resql) throw new RuntimeException($this->db->lasterror());
+        $tx = $this->db->fetch_object($resql);
+        $this->db->free($resql);
+        return $tx ? number_format(self::wholeAmount($value, $tx->amount, $tx->currency), 8, '.', '') : $value;
     }
 
     private function normalizeAmount($value)

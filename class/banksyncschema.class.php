@@ -10,7 +10,7 @@
  */
 class BankSyncSchema
 {
-    const VERSION = '0.6.9';
+    const VERSION = '0.6.10';
 
     /**
      * @param DoliDB $db Database handler
@@ -164,6 +164,13 @@ class BankSyncSchema
         // a separate explicit workflow, but reconciliation must not leave it in the "new" queue.
         self::query($db, "UPDATE {$prefix}banksync_transaction SET status = 'matched'"
             ." WHERE bank_event_type = 'bank_fee' AND status = 'new'");
+
+        // Up to 0.6.9 a whole-forint payment could be confirmed with the fraction of the invoice
+        // total (34,694.98 for 34,695), which blocked its posting as a rounding difference.
+        self::query($db, "UPDATE {$prefix}banksync_match AS m INNER JOIN {$prefix}banksync_transaction AS t"
+            ." ON t.rowid = m.fk_transaction AND t.entity = m.entity SET m.allocated_amount = ABS(t.amount)"
+            ." WHERE m.status = 'confirmed' AND t.status <> 'posted' AND t.currency = 'HUF' AND t.amount = ROUND(t.amount)"
+            ." AND m.allocated_amount <> ROUND(m.allocated_amount) AND ABS(m.allocated_amount - ABS(t.amount)) < 1");
     }
 
     private static function ensureColumn($db, $table, $column, $definition)
