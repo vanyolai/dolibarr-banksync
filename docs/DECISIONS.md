@@ -62,6 +62,9 @@ Notes:
   - Two or more matches, all with the same partner, count as a partner-name match, so the auto-confirm rules above apply with all their other conditions.
   - A match that was confirmed automatically on such evidence is marked `auto-confirm:learned:` and never serves as evidence itself, so one mistake cannot confirm the next. Rejecting a match takes its evidence away.
   - Nothing extra is stored; the evidence is read from the matches each time.
+- Some counterparties collect for several companies (couriers with cash on delivery, marketplaces, payment providers). They are recognised by rule, never by a name in the code: the name is listed in the setup (`BANKSYNC_COLLECTOR_NAMES`), or people have already confirmed its payments for more than one partner.
+  - The name of a collector says nothing about the invoice, so its earlier matches do not count. The only open invoice with the same amount and a close date becomes a strong suggestion (85%). It is never confirmed automatically.
+  - An invoice of the collector itself still counts by its name, but another invoice with the same amount stops the automatic confirmation.
 - A transfer to a clearly identified partner gets a higher score when exactly one of the partner's open invoices has that amount. The score alone never confirms it; the auto-confirm rules above decide.
 - Bank account numbers are compared in one canonical form: the 16-digit, 24-digit and IBAN spellings of a Hungarian account are the same account.
 - A configured tax/VAT destination account only identifies the domain. A candidate still needs an unpaid native contribution or VAT declaration; when none exists, the reconciliation page says so.
@@ -122,13 +125,15 @@ Notes:
 - Posting is idempotent. `llx_banksync_posting` has a unique `(entity, fk_transaction)` boundary and stores the resulting native object type/id plus native bank-line id. A transaction cannot be posted twice.
 - Native core writes and the BankSync posting audit/status updates are wrapped in one outer DoliDB transaction; Dolibarr's nested transaction depth keeps domain-object transactions inside that atomic boundary.
 - The first posting milestone supports company-currency transactions only. Foreign-currency posting remains blocked until an explicit exchange-rate workflow is implemented.
-- Initial invoice posting supports one native target type and one third party per bank transaction. Mixed target types or multiple third parties are blocked until a deliberate native workflow exists.
+- Invoice posting supports one native target type per bank transaction. Mixed target types are blocked until a deliberate native workflow exists.
+- Invoices of several partners in one bank transaction become one native payment with its own bank line per partner, because Dolibarr's bank journal finds the partner account only for a bank line with a single partner. The bank lines together give the bank amount.
 - An invoice and its credit note are posted as one native payment with a negative line for the credit note, as Dolibarr's own payment screen does. Dolibarr then closes both documents.
 - If the Accounting module is enabled, bank-fee posting requires an explicit `BANKSYNC_BANK_FEE_ACCOUNTANCY_CODE`. The value must be agreed with the accountant; BankSync must not invent an accounting account.
 
 ## UX principles
 
 - Dates are shown with `dol_print_date`, so they follow the translation keys (`FormatDateShort`) and their overrides. No date format is hard-coded.
+- The review and posting pages are ordinary Dolibarr cards: tabs, `dol_banner_tab` with the link back to the list and the previous/next arrows, two columns of `tableforfield`, buttons through `dolGetButtonAction`, questions through `formconfirm`, and documents through their own `getNomUrl`.
 - `100%` candidates are visually highlighted as **Certain match**. Only candidates satisfying the auto-confirm policy above are automatically confirmed; all other `100%` candidates remain suggestions.
 - Lower-confidence candidates are visually distinguished as Strong / Possible / Weak.
 - Manual matches are shown as **Manual**, not as `0%` confidence.

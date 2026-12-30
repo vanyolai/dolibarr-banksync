@@ -40,5 +40,10 @@ foreach (array('MOL 25055 sz. toltoall' => 'mol', 'TESCO EXPRESS 41040' => 'tesc
     fwrite(STDERR, 'chainName '.$merchant.': got '.BankSyncNameMatcher::chainName((string) $merchant)."\n");
     $failures++;
 }
+foreach (array('Express One - Softpos' => true, 'EXPRESS ONE Hungary Kft.' => true, 'Expressz Onelli' => false, 'My Express One' => false, 'Foxpost Zrt.' => true, '' => false) as $name => $expected) {
+    if (BankSyncNameMatcher::startsWithAnyName($name, "Express One\r\n\r\nFOXPOST") === $expected) continue;
+    fwrite(STDERR, 'startsWithAnyName '.$name."\n");
+    $failures++;
+}
 if ($failures) exit(1);
 echo "BankSync name matcher smoke test passed.\n";

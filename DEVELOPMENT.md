@@ -59,7 +59,6 @@ Important current restrictions intentionally block unsafe posting:
 - foreign currency without explicit rate workflow;
 - refund of a credit note (money in the opposite direction);
 - mixed target types;
-- multiple third parties in one payment;
 - tolerated rounding difference of contributions and VAT, and of invoices while its accounts are not set;
 - allocation beyond current outstanding balance.
 

@@ -69,7 +69,6 @@ class BankSyncPostingService
             'errors' => array(),
             'rounding_difference' => 0.0,
             'rounding_adjustment' => null,
-            'thirdparty_id' => 0,
             'bank_fee_accountancy_code' => '',
             'existing_posting' => null,
             'transfer_existing_line' => null,
@@ -184,7 +183,7 @@ class BankSyncPostingService
             $preview['payment_mode_id'] = (int) dol_getIdFromCode($this->db, $preview['payment_code'], 'c_paiement', 'code', 'id', 1);
         }
 
-        $thirdpartyId = 0;
+        $thirdpartyTotals = array();
         foreach ($settlements as $match) {
             if ((string) $match->target_type !== $targetType) {
                 $preview['errors'][] = 'BankSyncPostingMixedTargetTypes';
@@ -249,8 +248,8 @@ class BankSyncPostingService
             }
 
             if ($isInvoice) {
-                if ($thirdpartyId === 0) $thirdpartyId = $invoiceThirdpartyId;
-                elseif ($invoiceThirdpartyId !== $thirdpartyId) $preview['errors'][] = 'BankSyncPostingMultipleThirdparties';
+                if (!isset($thirdpartyTotals[$invoiceThirdpartyId])) $thirdpartyTotals[$invoiceThirdpartyId] = 0.0;
+                $thirdpartyTotals[$invoiceThirdpartyId] += $allocated;
             }
 
             if (!$existingIsPosted && !BankSyncMatchManager::allocationFits($allocated, $remaining)) $preview['errors'][] = 'BankSyncPostingAllocationExceedsCurrentRemaining';
@@ -264,6 +263,7 @@ class BankSyncPostingService
                 'ref' => $ref,
                 'label' => $label,
                 'thirdparty' => $label,
+                'thirdparty_id' => $invoiceThirdpartyId,
                 'allocated_amount' => $allocated,
                 'remaining_before' => $remainingBefore,
                 'remaining_after' => $remainingAfter,
@@ -279,11 +279,16 @@ class BankSyncPostingService
         if ($targetType === BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION && count($preview['rows']) > 1) $preview['warnings'][] = 'BankSyncPostingSocialContributionSplitBankLines';
         if ($targetType === BankSyncMatchManager::TARGET_VAT && count($preview['rows']) > 1) $preview['warnings'][] = 'BankSyncPostingVatSplitBankLines';
 
+        if (count($thirdpartyTotals) > 1) {
+            $preview['warnings'][] = 'BankSyncPostingPartnerSplitBankLines';
+            // A payment cannot be negative, so a credit note needs a larger invoice of its own partner.
+            if (!$existingIsPosted && min($thirdpartyTotals) <= 0.00001) $preview['errors'][] = 'BankSyncPostingPartnerTotalNotPositive';
+        }
+
         if (!$existingIsPosted && in_array($targetType, array(BankSyncMatchManager::TARGET_CUSTOMER_INVOICE, BankSyncMatchManager::TARGET_SUPPLIER_INVOICE), true)) {
             $preview = $this->planRounding($transaction, $preview);
         }
 
-        $preview['thirdparty_id'] = $thirdpartyId;
         $preview['postable'] = empty($preview['errors']);
         return $preview;
     }
@@ -347,7 +352,7 @@ class BankSyncPostingService
 
             if ((string) $preview['kind'] === BankSyncMatchManager::TARGET_CUSTOMER_INVOICE
                 || (string) $preview['kind'] === BankSyncMatchManager::TARGET_SUPPLIER_INVOICE) {
-                $native = $this->postInvoicePayment($transaction, $preview, $user);
+                $native = $this->postInvoicePayments($transaction, $preview, $user);
             } elseif ((string) $preview['kind'] === BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION) {
                 $native = $this->postSocialContributions($transaction, $preview, $user);
             } elseif ((string) $preview['kind'] === BankSyncMatchManager::TARGET_VAT) {
@@ -394,7 +399,7 @@ class BankSyncPostingService
         }
     }
 
-    /** @return array<int,array<string,mixed>> Posting items: the invoice payment and the rounding difference */
+    /** @return array<int,array<string,mixed>> Posting items: the invoice payments and the rounding difference */
     private function postRounding($transaction, array $preview, array $native, $user)
     {
         global $langs;
@@ -409,10 +414,10 @@ class BankSyncPostingService
             $paid += (float) $row['allocated_amount'];
             $this->matchManager->setStatus((int) $row['match_id'], 'confirmed', (int) $user->id, (int) $transaction->rowid, number_format((float) $row['allocated_amount'], 8, '.', ''));
         }
-        return array(
-            array('native_object_type' => $native['native_object_type'], 'native_object_id' => $native['native_object_id'], 'bank_line_id' => $native['bank_line_id'], 'amount' => $paid),
-            array('native_object_type' => 'payment_various', 'native_object_id' => (int) $payment->id, 'bank_line_id' => (int) $payment->fk_bank, 'amount' => (float) $rounding['difference']),
-        );
+        $items = !empty($native['items']) ? $native['items']
+            : array(array('native_object_type' => $native['native_object_type'], 'native_object_id' => $native['native_object_id'], 'bank_line_id' => $native['bank_line_id'], 'amount' => $paid));
+        $items[] = array('native_object_type' => 'payment_various', 'native_object_id' => (int) $payment->id, 'bank_line_id' => (int) $payment->fk_bank, 'amount' => (float) $rounding['difference']);
+        return $items;
     }
 
     /** Dolibarr closes a document only at a difference of exactly zero, so close it when just a fraction of a forint is left. */
@@ -430,15 +435,35 @@ class BankSyncPostingService
         }
     }
 
+    /**
+     * One native payment with its own bank line for each partner. Dolibarr's bank journal knows
+     * the partner of a bank line only when there is a single one.
+     *
+     * @return array<string,mixed>
+     */
+    private function postInvoicePayments($transaction, $preview, $user)
+    {
+        $byPartner = array();
+        foreach ($preview['rows'] as $row) $byPartner[(int) $row['thirdparty_id']][] = $row;
+        $items = array();
+        foreach ($byPartner as $partnerId => $rows) {
+            $native = $this->postInvoicePayment($transaction, $preview, $rows, $partnerId, $user);
+            $native['amount'] = array_sum(array_column($rows, 'allocated_amount'));
+            $items[] = $native;
+        }
+        if (empty($items)) throw new RuntimeException('BankSyncPostingNoConfirmedMatches');
+        return array_merge($items[0], array('items' => count($items) > 1 ? $items : array()));
+    }
+
     /** @return array<string,mixed> */
-    private function postInvoicePayment($transaction, $preview, $user)
+    private function postInvoicePayment($transaction, $preview, array $rows, $partnerId, $user)
     {
         global $conf;
         $thirdparty = new Societe($this->db);
-        if ((int) $preview['thirdparty_id'] <= 0 || $thirdparty->fetch((int) $preview['thirdparty_id']) <= 0) throw new RuntimeException('BankSyncPostingThirdpartyNotFound');
+        if ((int) $partnerId <= 0 || $thirdparty->fetch((int) $partnerId) <= 0) throw new RuntimeException('BankSyncPostingThirdpartyNotFound');
 
         $amounts = array(); $multicurrencyCode = array(); $multicurrencyTx = array();
-        foreach ($preview['rows'] as $row) {
+        foreach ($rows as $row) {
             $id = (int) $row['target_id'];
             $amounts[$id] = (float) $row['allocated_amount'];
             $invoice = ((string) $preview['kind'] === BankSyncMatchManager::TARGET_CUSTOMER_INVOICE) ? new Facture($this->db) : new FactureFournisseur($this->db);
@@ -466,7 +491,7 @@ class BankSyncPostingService
         if ($paymentId <= 0) throw new RuntimeException($payment->error ? $payment->error : 'BankSyncPostingPaymentCreateFailed');
         $bankLineId = $payment->addPaymentToBank($user, $mode, $label, (int) $preview['bank_account_id'], '', '');
         if ($bankLineId <= 0) throw new RuntimeException($payment->error ? $payment->error : 'BankSyncPostingBankLineCreateFailed');
-        return array('native_object_type' => $nativeType, 'native_object_id' => (int) $paymentId, 'bank_line_id' => (int) $bankLineId, 'items' => array());
+        return array('native_object_type' => $nativeType, 'native_object_id' => (int) $paymentId, 'bank_line_id' => (int) $bankLineId);
     }
 
     /** @return array<string,mixed> */

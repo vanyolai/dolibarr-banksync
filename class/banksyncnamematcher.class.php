@@ -49,6 +49,17 @@ class BankSyncNameMatcher
         return preg_match('/^([a-z][a-z ]*?) [a-z]*[0-9]/', self::normalizeText($merchant), $m) ? trim($m[1]) : '';
     }
 
+    /** The name starts with one of the listed names, one per line: "Express One" covers "Express One - Softpos". */
+    public static function startsWithAnyName($name, $list)
+    {
+        $name = self::normalizeCompanyName($name).' ';
+        foreach (preg_split('/[\r\n;]+/', (string) $list) as $entry) {
+            $entry = self::normalizeCompanyName($entry);
+            if (strlen($entry) >= 3 && strpos($name, $entry.' ') === 0) return true;
+        }
+        return false;
+    }
+
     /**
      * The merchant text is often a cut-off form of the legal name, so compare it with the
      * name from the start of any word: "powerbizt" fits "Power Biztonságtechnikai Kft.".

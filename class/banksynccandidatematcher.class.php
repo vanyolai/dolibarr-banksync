@@ -34,6 +34,8 @@ class BankSyncCandidateMatcher
 
     /** @var array<string,array<string,array<int,array<int,bool>>>> Target type, bank counterparty, partner, transactions */
     private $partnerHistory = array();
+    /** @var array<int,bool> */
+    private $collectors = array();
     /** @var array<string,array<int,array{amount:float,transaction_id:int}>> */
     private $reservedAmounts = array();
     /** @var array<string,bool> */
@@ -300,7 +302,7 @@ class BankSyncCandidateMatcher
             $samePartner = isset($other['partner_id']) && (int) $other['partner_id'] === (int) $candidate['partner_id'];
             // A number typed from another partner's invoice of a different amount is a slip, not a second fit.
             $isNamed = in_array('reference', $other['reason_codes'], true) && ($samePartner || $this->amountFits($other));
-            if (($sameAmount && array_intersect(self::PARTNER_PROOFS, $other['reason_codes'])) || $isNamed) return array('code' => 'other_invoice', 'transaction_id' => 0);
+            if (($sameAmount && ($this->isCollector($transaction) || array_intersect(self::PARTNER_PROOFS, $other['reason_codes']))) || $isNamed) return array('code' => 'other_invoice', 'transaction_id' => 0);
         }
 
         if ($this->namesAnotherInvoice($transaction, $candidate)) return array('code' => 'other_reference', 'transaction_id' => 0);
@@ -466,7 +468,7 @@ class BankSyncCandidateMatcher
             }
         }
         $this->db->free($resql);
-        return $this->groupNamedInvoices($transaction, $this->boostOnlyExactInvoice($transaction, $rows));
+        return $this->groupNamedInvoices($transaction, $this->boostCollectorInvoice($transaction, $this->boostOnlyExactInvoice($transaction, $rows)));
     }
 
     private function findSupplierInvoices($transaction)
@@ -492,7 +494,7 @@ class BankSyncCandidateMatcher
             }
         }
         $this->db->free($resql);
-        return $this->groupNamedInvoices($transaction, $this->boostOnlyExactInvoice($transaction, $rows));
+        return $this->groupNamedInvoices($transaction, $this->boostCollectorInvoice($transaction, $this->boostOnlyExactInvoice($transaction, $rows)));
     }
 
     /**
@@ -514,6 +516,47 @@ class BankSyncCandidateMatcher
             $rows[$i]['reason_codes'][] = 'amount_unique';
         }
         return $rows;
+    }
+
+    /**
+     * The name of a collector does not tell whose invoice was paid, so the amount and the date
+     * have to. One fitting invoice among all partners is a strong hint, but never a proof.
+     */
+    private function boostCollectorInvoice($transaction, array $rows)
+    {
+        if (!$this->isCollector($transaction)) return $rows;
+        $fitting = array();
+        foreach ($rows as $i => $row) if ($this->amountFits($row)) $fitting[] = $i;
+        if (count($fitting) !== 1) return $rows;
+        $i = $fitting[0];
+        if (!in_array('date', $rows[$i]['reason_codes'], true) || array_intersect(self::PARTNER_PROOFS, $rows[$i]['reason_codes'])) return $rows;
+        $rows[$i]['confidence'] = max(85, $rows[$i]['confidence']);
+        $rows[$i]['reasons'][] = 'Collector, and the only open invoice with this amount';
+        $rows[$i]['reason_codes'][] = 'collector';
+        return $rows;
+    }
+
+    /**
+     * A counterparty that collects for several companies: a courier with cash on delivery, a
+     * marketplace, a payment provider. It is either named in the setup, or people have already
+     * confirmed its payments for more than one partner.
+     */
+    public function isCollector($transaction)
+    {
+        $id = (int) $transaction->rowid;
+        if (isset($this->collectors[$id])) return $this->collectors[$id];
+        $name = (string) $transaction->counterparty_name;
+        if ((string) $transaction->bank_event_type === 'card') $name = BankSyncNameMatcher::merchantName($name);
+        if (BankSyncNameMatcher::startsWithAnyName($name, getDolGlobalString('BANKSYNC_COLLECTOR_NAMES'))) return $this->collectors[$id] = true;
+
+        $targetType = (float) $transaction->amount > 0 ? BankSyncMatchManager::TARGET_CUSTOMER_INVOICE : BankSyncMatchManager::TARGET_SUPPLIER_INVOICE;
+        if (!isset($this->partnerHistory[$targetType])) $this->loadPartnerHistory($targetType);
+        foreach ($this->counterpartyKeys($transaction) as $key) {
+            // The shops of a chain may belong to different companies, but each shop to one.
+            if (strpos($key, 'chain:') === 0 || empty($this->partnerHistory[$targetType][$key])) continue;
+            if (count($this->earlierPartners($transaction, $targetType, $key)) > 1) return $this->collectors[$id] = true;
+        }
+        return $this->collectors[$id] = false;
     }
 
     /**
@@ -601,7 +644,8 @@ class BankSyncCandidateMatcher
             $score += 35; $reasons[] = 'Counterparty bank account'; $reasonCodes[] = 'account';
         }
         $nameScore = BankSyncNameMatcher::strength((string) $transaction->counterparty_name, (string) $invoice->nom, $isCard);
-        $history = $nameScore >= 2 ? 0 : $this->partnerHistoryStrength($transaction, $targetType, (int) $invoice->fk_soc);
+        // Whom a collector was paid for last time says nothing about this payment.
+        $history = $nameScore >= 2 || $this->isCollector($transaction) ? 0 : $this->partnerHistoryStrength($transaction, $targetType, (int) $invoice->fk_soc);
         if ($history === 2) {
             $score += $isCard ? 50 : 20; $reasons[] = 'Earlier matches of this counterparty'; $reasonCodes[] = 'partner_history';
         } elseif ($history === 1) {
@@ -936,15 +980,22 @@ class BankSyncCandidateMatcher
         $strength = 0;
         foreach ($this->counterpartyKeys($transaction) as $key) {
             if (empty($this->partnerHistory[$targetType][$key])) continue;
-            $partners = array();
-            foreach ($this->partnerHistory[$targetType][$key] as $id => $transactionIds) {
-                unset($transactionIds[(int) $transaction->rowid]);
-                if ($transactionIds) $partners[$id] = count($transactionIds);
-            }
+            $partners = $this->earlierPartners($transaction, $targetType, $key);
             if (!isset($partners[$partnerId])) continue;
             $strength = max($strength, count($partners) === 1 && $partners[$partnerId] >= 2 ? 2 : 1);
         }
         return $strength;
+    }
+
+    /** @return array<int,int> Number of other transactions with this key, by the partner they were confirmed for */
+    private function earlierPartners($transaction, $targetType, $key)
+    {
+        $partners = array();
+        foreach ($this->partnerHistory[$targetType][$key] as $id => $transactionIds) {
+            unset($transactionIds[(int) $transaction->rowid]);
+            if ($transactionIds) $partners[$id] = count($transactionIds);
+        }
+        return $partners;
     }
 
     private function loadPartnerHistory($targetType)

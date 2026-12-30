@@ -35,6 +35,7 @@ if ($action === 'save') {
     foreach (array_keys($accountSettings) as $name) {
         if (dolibarr_set_const($db, $name, trim((string) GETPOST($name, 'alphanohtml')), 'chaine', 0, '', (int) $conf->entity) <= 0) $resconst = -1;
     }
+    if (dolibarr_set_const($db, 'BANKSYNC_COLLECTOR_NAMES', trim((string) GETPOST('BANKSYNC_COLLECTOR_NAMES', 'alphanohtml')), 'chaine', 0, '', (int) $conf->entity) <= 0) $resconst = -1;
     if ($resconst > 0) {
         setEventMessages($langs->trans('BankSyncSetupSaved'), null, 'mesgs');
     } else {
@@ -60,6 +61,8 @@ foreach ($accountSettings as $name => $labelKey) {
     print '<tr class="oddeven"><td>'.$langs->trans($labelKey).'<br><span class="opacitymedium">'.$langs->trans($labelKey.'Help').'</span></td>';
     print '<td><input type="text" class="minwidth200" name="'.$name.'" value="'.dol_escape_htmltag(getDolGlobalString($name)).'"></td></tr>';
 }
+print '<tr class="oddeven"><td>'.$langs->trans('BankSyncCollectorNames').'<br><span class="opacitymedium">'.$langs->trans('BankSyncCollectorNamesHelp').'</span></td>';
+print '<td><textarea class="minwidth300" rows="4" name="BANKSYNC_COLLECTOR_NAMES">'.dol_escape_htmltag(getDolGlobalString('BANKSYNC_COLLECTOR_NAMES'), 0, 1).'</textarea></td></tr>';
 print '</table>';
 print '<div class="center"><button type="submit" class="button button-save">'.$langs->trans('Save').'</button></div>';
 print '</form>';
