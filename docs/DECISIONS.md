@@ -61,7 +61,7 @@ Notes:
 - A customer- or supplier-invoice candidate may be auto-confirmed only when all of the following are true:
   - it is the single qualifying strict candidate for the transaction;
   - the bank amount equals the invoice's remaining amount, exactly or within the rounding tolerance below (HUF: ±1 HUF);
-  - the bank reference contains the full invoice/customer/supplier reference (`reference` signal, not merely a partial reference);
+  - the bank reference contains the full invoice/customer/supplier reference (`reference` signal, not merely a partial reference); upper and lower case, spaces and punctuation do not matter, and a number without any digit never counts;
   - there is a strong identity signal: exact normalized partner-name match or matching registered partner bank account;
   - the transaction has no already confirmed/posted allocation;
   - the invoice is not already confirmed for another bank transaction;
