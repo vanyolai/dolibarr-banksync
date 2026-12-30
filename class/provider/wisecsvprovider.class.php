@@ -66,7 +66,7 @@ class WiseCsvProvider implements BankDataProviderInterface
         return hash('sha256', implode("\x1f", array(self::PROVIDER_KEY, $id, $side, $currency)));
     }
 
-    /** Rows of the last file that moved no money: pending, cancelled or refunded ones. */
+    /** Rows of the last file that moved no money: pending or cancelled ones, or moves within the account. */
     public function getIgnoredRows()
     {
         return $this->ignoredRows;
@@ -115,7 +115,9 @@ class WiseCsvProvider implements BankDataProviderInterface
         $code = preg_replace('/_TRANSACTION$/', '', $match[1]);
         $direction = $row[self::COL_DIRECTION];
         if (!in_array($direction, array('IN', 'OUT', 'NEUTRAL'), true)) throw new RuntimeException('Invalid direction on CSV line '.((int) $line).'.');
-        if ($row[self::COL_STATUS] !== 'COMPLETED') {
+        // A refund of a card payment is a row of its own with this status, and its money did arrive.
+        $refund = $code === 'CARD' && $row[self::COL_STATUS] === 'REFUNDED' && $direction === 'IN';
+        if ($row[self::COL_STATUS] !== 'COMPLETED' && !$refund) {
             $this->ignoredRows++;
             return;
         }

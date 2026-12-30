@@ -39,7 +39,7 @@ Notes:
 - One file holds all currency balances and becomes one statement, and one source account to map, per currency. The export has no account number, so the source account is called `WISE`.
 - Amounts are net of the Wise fee. The fee becomes a bank-fee entry of its own, so that the payment equals the invoice and both entries together equal the balance movement.
 - When Wise converted a payment, the amount in the currency of the merchant is added to the bank reference.
-- Only `COMPLETED` rows are imported; the number of the others is shown.
+- Only `COMPLETED` rows and card refunds (`REFUNDED` with direction `IN`) are imported; the number of the others is shown.
 
 ## Wise API
 
@@ -47,6 +47,8 @@ Notes:
 - `resource.type-resource.id` of an activity equals the id in the CSV export. Both ways use the same provider key and entry ids, so the same movement is stored once.
 - The amount of a card payment in a foreign currency includes the Wise fee, and the API does not tell how much it is. Such an entry is marked, and the CSV import then leaves out the separate fee line.
 - A payment that Wise took from several balances is not read from the activity list, which names only the currencies ("EUR, HUF"). It is reported; the CSV export has one row per balance and brings in each part.
+- The activity list leaves out the fee of a cash withdrawal. The withdrawal is stored and also reported, and the CSV export adds the fee.
+- A transfer that was paid from another bank instead of the Wise balance looks the same in the API as one paid from the balance. The CSV export does not contain it. The user has to ignore such an entry.
 - An outgoing transfer is split into amount and fee from its quote, and only when transfer and quote add up.
 - What an activity did to the balance is never guessed. Conversions, batch payments and amounts that do not add up are listed for the user, who can bring them in from the CSV export.
 - Activities come in when they are completed. Every run looks back 14 days before the last one, so that pending ones are not lost.

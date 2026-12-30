@@ -31,6 +31,7 @@ $answers = array(
         activity('BALANCE_CASHBACK', 'BALANCE_CASHBACK', 24, 'Cashback', '<positive>+ 123.45 HUF</positive>'),
         activity('AUTO_CONVERSION', 'BALANCE_TRANSACTION', 25, 'EUR', '100 EUR', '36,600 HUF'),
         activity('CARD_PAYMENT', 'CARD_TRANSACTION', 26, 'Fura összeg', '1.234,50 HUF'),
+        activity('CASH_WITHDRAWAL', 'CARD_TRANSACTION', 28, 'Minta Automata', '100,000 HUF'),
         activity('CARD_PAYMENT', 'CARD_TRANSACTION', 27, 'Két egyenlegről', '517.85 EUR', 'EUR, HUF'),
     )),
     '/v1/transfers/21' => array('reference' => '', 'details' => array('reference' => 'E-DN-2026-81')),
@@ -65,8 +66,9 @@ $expected = array(
     'HUF|TRANSFER-22|TRANSFER|-36600.00|Minta Szállító|SZ-1 (100.00 EUR)',
     'HUF|TRANSFER-22|FEE|-150.00|Wise|Minta Szállító',
     'HUF|BALANCE_CASHBACK-24|BALANCE_CASHBACK|123.45|Cashback|',
+    'HUF|CARD_TRANSACTION-28|CARD|-100000|Minta Automata|',
 );
-$ok = $found === $expected && count($provider->getUnsupported()) === 4 && $provider->getPending() === 1;
+$ok = $found === $expected && count($provider->getUnsupported()) === 5 && $provider->getPending() === 1;
 // The CSV import has to find the same entry again.
 $ok = $ok && $ids['CARD_TRANSACTION-11CARD'] === WiseCsvProvider::entryId('CARD_TRANSACTION-11', 'out', 'HUF');
 foreach (array(401 => 'BankSyncWiseTokenRejected', 429 => 'BankSyncWiseRateLimit', 500 => 'BankSyncWiseHttpError') as $status => $message) {

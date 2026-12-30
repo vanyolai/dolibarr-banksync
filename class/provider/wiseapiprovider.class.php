@@ -195,6 +195,9 @@ class WiseApiProvider implements BankDataProviderInterface
             return;
         }
 
+        // The fee of a cash withdrawal is only in the CSV export, which then adds just the fee.
+        if ($activity['type'] === 'CASH_WITHDRAWAL') $this->unsupported[] = $this->describe($activity, $partner);
+
         // Converted: the merchant's amount comes first, the one of the balance second.
         $converted = $secondary && $secondary['currency'] !== $primary['currency'];
         $moved = $converted ? $secondary : $primary;

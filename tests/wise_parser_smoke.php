@@ -23,6 +23,7 @@ $expected = array(
     'HUF|2026-12-15|27722.0|Minta Vevő Kft.|E-DN-2026-81|transfer|VIR',
     'HUF|2026-12-14|-36600.00|Minta Saját Kft.|(100.00 EUR)|conversion|',
     'HUF|2026-12-14|-150.00|Wise|Minta Saját Kft.|bank_fee|',
+    'HUF|2026-12-13|3134.00|Minta Bolt||refund|CB',
 );
 if ($found !== $expected || count(array_unique($ids)) !== count($expected) || $provider->getIgnoredRows() !== 1) {
     fwrite(STDERR, "FAILED:\n".implode("\n", $found).PHP_EOL);
