@@ -203,6 +203,30 @@ class BankSyncCandidateMatcher
             }
         }
 
+        // Two payments for one invoice are confirmed together, or not at all.
+        if (!$hasConfirmedOrPosted) {
+            $splits = array();
+            foreach ($deduped as $candidate) {
+                $key = (string) $candidate['target_type'].':'.(int) $candidate['target_id'];
+                if (!empty($candidate['split_with']) && !(isset($preservedDecisions[$key]) && $preservedDecisions[$key] === 'rejected')) $splits[] = $candidate;
+            }
+            if (count($splits) === 1 && !empty($splits[0]['split_auto']) && $this->findConfirmedElsewhere($splits[0]) === null) {
+                $split = $splits[0];
+                $method = (in_array('partner_history', $split['reason_codes'], true) ? BankSyncMatchManager::METHOD_LEARNED : 'auto-confirm:').'split-payments+exact-total';
+                $this->db->begin();
+                try {
+                    foreach (array((int) $transactionId => abs((float) $transaction->amount)) + $split['split_with'] as $id => $paid) {
+                        $this->matchManager->upsert($id, (string) $split['target_type'], (int) $split['target_id'], $this->decimalString($paid), (int) $split['confidence'], $method, 'confirmed', (int) $userId);
+                    }
+                    $this->db->commit();
+                } catch (Throwable $e) {
+                    $this->db->rollback();
+                    throw $e;
+                }
+                $hasConfirmedOrPosted = true;
+            }
+        }
+
         // Exact configured destination account + one unique exact group is deterministic, and so
         // are documents that the bank reference names and that add up to the bank amount.
         // This is used both for grouped social/fiscal contributions and a single VAT
@@ -471,7 +495,7 @@ class BankSyncCandidateMatcher
             }
         }
         $this->db->free($resql);
-        return $this->groupNamedInvoices($transaction, $this->boostCollectorInvoice($transaction, $this->boostOnlyExactInvoice($transaction, $rows)));
+        return $this->findSplitPayments($transaction, $this->groupNamedInvoices($transaction, $this->boostCollectorInvoice($transaction, $this->boostOnlyExactInvoice($transaction, $rows))));
     }
 
     private function findSupplierInvoices($transaction)
@@ -497,7 +521,7 @@ class BankSyncCandidateMatcher
             }
         }
         $this->db->free($resql);
-        return $this->groupNamedInvoices($transaction, $this->boostCollectorInvoice($transaction, $this->boostOnlyExactInvoice($transaction, $rows)));
+        return $this->findSplitPayments($transaction, $this->groupNamedInvoices($transaction, $this->boostCollectorInvoice($transaction, $this->boostOnlyExactInvoice($transaction, $rows))));
     }
 
     /**
@@ -519,6 +543,89 @@ class BankSyncCandidateMatcher
             $rows[$i]['reason_codes'][] = 'amount_unique';
         }
         return $rows;
+    }
+
+    /**
+     * Several payments of one counterparty that together settle one invoice, as when a web shop
+     * charges a later addition to the order separately. The invoice then fits none of them alone.
+     */
+    private function findSplitPayments($transaction, array $rows)
+    {
+        if (!in_array((string) $transaction->bank_event_type, array('card', 'transfer'), true) || (string) $transaction->status !== 'new') return $rows;
+        $amount = abs((float) $transaction->amount);
+        foreach ($rows as $row) if ($this->amountFits($row) && array_intersect(self::PARTNER_PROOFS, $row['reason_codes'])) return $rows;
+        foreach ($rows as $i => $row) {
+            if ((float) $row['remaining_amount'] <= $amount || !in_array('date', $row['reason_codes'], true)) continue;
+            if (!array_intersect(self::PARTNER_PROOFS, $row['reason_codes']) || $this->namesAnotherInvoice($transaction, $row)) continue;
+            $payments = array();
+            foreach ($this->findSiblingPayments($transaction, $row) as $sibling) {
+                if (!$this->namesAnotherInvoice($sibling, $row)) $payments[(int) $sibling->rowid] = abs((float) $sibling->amount);
+            }
+            $sets = $this->paymentSets($payments, (float) $row['remaining_amount'] - $amount);
+            // Two ways to add up the same invoice prove neither.
+            if (count($sets) !== 1) continue;
+            $others = array_intersect_key($payments, array_flip($sets[0]));
+            $rows[$i]['confidence'] = max(95, $rows[$i]['confidence']);
+            $rows[$i]['reasons'][] = 'Payments of this counterparty add up to the invoice';
+            $rows[$i]['reason_codes'][] = 'amount_split';
+            $rows[$i]['split_with'] = $others;
+            // Three payments fit by chance more easily, and a payment with an invoice of its own amount belongs there.
+            $rows[$i]['split_auto'] = count($others) === 1 && !$this->hasInvoiceOfAmount($row, reset($others));
+        }
+        return $rows;
+    }
+
+    /** Untouched payments with the same counterparty name, close to the invoice date, not rejected for this invoice. */
+    private function findSiblingPayments($transaction, array $candidate)
+    {
+        $sql = 'SELECT t.rowid, t.amount, t.reference, t.booking_date FROM '.$this->db->prefix().'banksync_transaction AS t';
+        $sql .= ' WHERE t.entity = '.$this->entity.' AND t.rowid <> '.((int) $transaction->rowid)." AND t.status = 'new'";
+        $sql .= " AND t.bank_event_type = '".$this->db->escape((string) $transaction->bank_event_type)."'";
+        $sql .= " AND t.counterparty_name = '".$this->db->escape((string) $transaction->counterparty_name)."'";
+        $sql .= " AND t.currency = '".$this->db->escape((string) $transaction->currency)."'";
+        $sql .= ' AND t.amount '.((float) $transaction->amount < 0 ? '<' : '>').' 0 AND ABS(t.amount) < '.((float) $candidate['remaining_amount']);
+        $sql .= ' AND NOT EXISTS (SELECT 1 FROM '.$this->db->prefix().'banksync_match AS m WHERE m.fk_transaction = t.rowid';
+        $sql .= " AND m.target_type = '".$this->db->escape((string) $candidate['target_type'])."' AND m.target_id = ".((int) $candidate['target_id'])." AND m.status = 'rejected')";
+        $sql .= $this->dateFilter('t.booking_date', substr((string) $candidate['date'], 0, 10), 14, 14).' ORDER BY t.booking_date, t.rowid'.$this->db->plimit(30, 0);
+        $resql = $this->db->query($sql);
+        if (!$resql) throw new RuntimeException($this->db->lasterror());
+        $rows = array();
+        while ($obj = $this->db->fetch_object($resql)) $rows[] = $obj;
+        $this->db->free($resql);
+        return $rows;
+    }
+
+    /**
+     * One or two payments that give the missing amount, up to a fraction of a forint.
+     *
+     * @param array<int,float> $payments
+     * @return array<int,array<int,int>> Sets of transaction ids
+     */
+    private function paymentSets(array $payments, $missing)
+    {
+        $fits = function ($sum) use ($missing) {
+            return $this->moneyEquals($sum, $missing) || BankSyncMatchManager::isUnpayableFraction($sum - $missing);
+        };
+        $sets = array();
+        $ids = array_keys($payments);
+        foreach ($ids as $i => $first) {
+            if ($fits($payments[$first])) $sets[] = array($first);
+            foreach (array_slice($ids, $i + 1) as $second) if ($fits($payments[$first] + $payments[$second])) $sets[] = array($first, $second);
+        }
+        return $sets;
+    }
+
+    /** Another open invoice of the same partner has this amount. */
+    private function hasInvoiceOfAmount(array $candidate, $amount)
+    {
+        $table = (string) $candidate['target_type'] === BankSyncMatchManager::TARGET_CUSTOMER_INVOICE ? 'facture' : 'facture_fourn';
+        $sql = 'SELECT rowid FROM '.$this->db->prefix().$table.' WHERE entity = '.$this->entity.' AND paye = 0 AND fk_statut = 1';
+        $sql .= ' AND fk_soc = '.((int) $candidate['partner_id']).' AND rowid <> '.((int) $candidate['target_id']).' AND ABS(total_ttc - '.((float) $amount).') <= 1'.$this->db->plimit(1, 0);
+        $resql = $this->db->query($sql);
+        if (!$resql) throw new RuntimeException($this->db->lasterror());
+        $found = (bool) $this->db->fetch_object($resql);
+        $this->db->free($resql);
+        return $found;
     }
 
     /**
