@@ -284,3 +284,5 @@ BankSyncAutoBlocker_other_invoice=Not confirmed automatically: another open invo
 BankSyncAutoBlocker_other_reference=Not confirmed automatically: the bank reference names another invoice of this partner.
 BankSyncAutoBlockerOpenOther=Open the other transaction
 BankSyncTargetTaxes=Taxes
+BankSyncAutoBlocker_partly_confirmed_elsewhere=Not confirmed automatically: another bank transaction already covers part of the balance; the remaining amount no longer includes it.
+BankSyncAllocationTakenElsewhere=Other bank transactions already cover part or all of this document, and less than this amount is left of it.

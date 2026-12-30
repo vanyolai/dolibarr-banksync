@@ -114,6 +114,25 @@ class BankSyncMatchManager
         $this->syncTransactionStatus($actualTransactionId);
     }
 
+    /**
+     * Amounts already confirmed for other transactions but not posted yet. Posted ones are
+     * Dolibarr payments and lower the open balance by themselves.
+     *
+     * @return array<int,array{amount:float,transaction_id:int}> Keyed by target id
+     */
+    public function getReservedAmounts($targetType, $exceptTransactionId)
+    {
+        $reserved = array();
+        $sql = 'SELECT target_id, SUM(allocated_amount) AS amount, MIN(fk_transaction) AS fk_transaction FROM '.$this->db->prefix().'banksync_match';
+        $sql .= ' WHERE entity = '.$this->entity." AND status = 'confirmed' AND fk_transaction <> ".((int) $exceptTransactionId);
+        $sql .= " AND target_type = '".$this->db->escape((string) $targetType)."' GROUP BY target_id";
+        $resql = $this->db->query($sql);
+        if (!$resql) throw new RuntimeException($this->db->lasterror());
+        while ($obj = $this->db->fetch_object($resql)) $reserved[(int) $obj->target_id] = array('amount' => (float) $obj->amount, 'transaction_id' => (int) $obj->fk_transaction);
+        $this->db->free($resql);
+        return $reserved;
+    }
+
     public function getForTransaction($transactionId)
     {
         $rows = array();

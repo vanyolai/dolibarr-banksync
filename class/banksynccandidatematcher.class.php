@@ -29,6 +29,11 @@ class BankSyncCandidateMatcher
     /** @var array<int,array<int,string>> */
     private $partnerAccounts = array();
 
+    /** @var array<string,array<int,array{amount:float,transaction_id:int}>> */
+    private $reservedAmounts = array();
+    /** @var array<string,bool> */
+    private $fullyReserved = array();
+
     public function __construct($db, $entity)
     {
         $this->db = $db;
@@ -55,6 +60,7 @@ class BankSyncCandidateMatcher
             if (in_array((string) $existingMatch->status, array('confirmed', 'posted'), true)) $hasConfirmedOrPosted = true;
         }
 
+        $this->loadReservedAmounts((int) $transactionId);
         $candidates = array();
         $isCredit = ((string) $transaction->direction === 'credit' || (float) $transaction->amount > 0);
         $isDebit = !$isCredit;
@@ -86,6 +92,16 @@ class BankSyncCandidateMatcher
                 $candidates = array_merge($candidates, $this->findVatDeclarations($transaction, false));
             }
         }
+
+        // Targets other payments already use stay visible with that payment, also when nothing is left of them.
+        foreach ($candidates as &$candidate) {
+            $blocker = $this->findConfirmedElsewhere($candidate);
+            if ($blocker === null) continue;
+            $candidate['auto_blocker'] = $blocker;
+            $candidate['auto_confirm_group'] = false;
+            if ($this->isFullyReserved((string) $candidate['target_type'], (int) $candidate['target_id'])) $candidate['remaining_amount'] = $candidate['allocated_amount'] = '0.00000000';
+        }
+        unset($candidate);
 
         usort($candidates, function ($a, $b) {
             if ((int) $a['confidence'] !== (int) $b['confidence']) return ((int) $a['confidence'] > (int) $b['confidence']) ? -1 : 1;
@@ -143,7 +159,7 @@ class BankSyncCandidateMatcher
                 $isPaymentMatch = $this->isPaymentCandidate($transaction, $candidate);
                 $isReferenceMatch = $this->isAutoConfirmableInvoiceCandidate($candidate);
                 if (!$isPaymentMatch && !$isReferenceMatch) continue;
-                $blocker = $this->findConfirmedElsewhere((int) $transactionId, $candidate);
+                $blocker = $this->findConfirmedElsewhere($candidate);
                 $ambiguity = $isPaymentMatch ? $this->findAmbiguity($transaction, $candidate, $candidates, $preservedDecisions) : null;
                 if ($blocker === null && !$isReferenceMatch) $blocker = $ambiguity;
                 if ($blocker !== null) {
@@ -310,22 +326,44 @@ class BankSyncCandidateMatcher
         return $found;
     }
 
+    private function loadReservedAmounts($transactionId)
+    {
+        $this->reservedAmounts = array();
+        $this->fullyReserved = array();
+        foreach (array(BankSyncMatchManager::TARGET_CUSTOMER_INVOICE, BankSyncMatchManager::TARGET_SUPPLIER_INVOICE, BankSyncMatchManager::TARGET_SALARY, BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION, BankSyncMatchManager::TARGET_VAT) as $type) {
+            $this->reservedAmounts[$type] = $this->matchManager->getReservedAmounts($type, $transactionId);
+        }
+    }
+
+    /** Open balance less what other payments already took; a fully taken target is scored by its whole balance. */
+    private function unreservedAmount($targetType, $targetId, $remaining)
+    {
+        if (!isset($this->reservedAmounts[$targetType][$targetId])) return $remaining;
+        $left = $remaining - $this->reservedAmounts[$targetType][$targetId]['amount'];
+        if ($left > 0.00001) return $left;
+        $this->fullyReserved[$targetType.':'.$targetId] = true;
+        return $remaining;
+    }
+
+    private function isFullyReserved($targetType, $targetId)
+    {
+        return isset($this->fullyReserved[$targetType.':'.$targetId]);
+    }
+
     /**
-     * An invoice already confirmed for another, not yet posted payment is not free to take.
+     * A target confirmed for another, not yet posted payment is never taken automatically.
      *
      * @return array{code:string,transaction_id:int}|null
      */
-    private function findConfirmedElsewhere($transactionId, array $candidate)
+    private function findConfirmedElsewhere(array $candidate)
     {
-        $sql = 'SELECT fk_transaction FROM '.$this->db->prefix().'banksync_match';
-        $sql .= ' WHERE entity = '.$this->entity.' AND fk_transaction <> '.((int) $transactionId);
-        $sql .= " AND target_type = '".$this->db->escape((string) $candidate['target_type'])."'";
-        $sql .= ' AND target_id = '.((int) $candidate['target_id'])." AND status = 'confirmed' LIMIT 1";
-        $resql = $this->db->query($sql);
-        if (!$resql) throw new RuntimeException($this->db->lasterror());
-        $obj = $this->db->fetch_object($resql);
-        $this->db->free($resql);
-        return $obj ? array('code' => 'confirmed_elsewhere', 'transaction_id' => (int) $obj->fk_transaction) : null;
+        $type = (string) $candidate['target_type'];
+        $id = (int) $candidate['target_id'];
+        if (!isset($this->reservedAmounts[$type][$id])) return null;
+        return array(
+            'code' => $this->isFullyReserved($type, $id) ? 'confirmed_elsewhere' : 'partly_confirmed_elsewhere',
+            'transaction_id' => $this->reservedAmounts[$type][$id]['transaction_id'],
+        );
     }
 
     private function isAutoConfirmableInvoiceCandidate(array $candidate)
@@ -410,6 +448,7 @@ class BankSyncCandidateMatcher
         while ($obj = $this->db->fetch_object($resql)) {
             $remaining = max(0, (float) $obj->total_ttc - (float) $obj->paid_amount);
             if ($remaining <= 0.00001) continue;
+            $remaining = $this->unreservedAmount(BankSyncMatchManager::TARGET_CUSTOMER_INVOICE, (int) $obj->rowid, $remaining);
             $candidate = $this->scoreInvoice($transaction, $obj, BankSyncMatchManager::TARGET_CUSTOMER_INVOICE, $remaining, array($obj->ref, $obj->ref_client));
             if ($candidate !== null) {
                 $candidate['url'] = '/compta/facture/card.php?facid='.(int) $obj->rowid;
@@ -435,6 +474,7 @@ class BankSyncCandidateMatcher
         while ($obj = $this->db->fetch_object($resql)) {
             $remaining = max(0, (float) $obj->total_ttc - (float) $obj->paid_amount);
             if ($remaining <= 0.00001) continue;
+            $remaining = $this->unreservedAmount(BankSyncMatchManager::TARGET_SUPPLIER_INVOICE, (int) $obj->rowid, $remaining);
             $candidate = $this->scoreInvoice($transaction, $obj, BankSyncMatchManager::TARGET_SUPPLIER_INVOICE, $remaining, array($obj->ref_supplier, $obj->ref));
             if ($candidate !== null) {
                 $candidate['url'] = '/fourn/facture/card.php?facid='.(int) $obj->rowid;
@@ -548,6 +588,7 @@ class BankSyncCandidateMatcher
         while ($obj = $this->db->fetch_object($resql)) {
             $remaining = max(0, (float) $obj->amount - (float) $obj->paid_amount);
             if ($remaining <= 0.00001) continue;
+            $remaining = $this->unreservedAmount(BankSyncMatchManager::TARGET_SALARY, (int) $obj->rowid, $remaining);
             $score = 0; $reasons = array(); $reasonCodes = array();
             if ($this->moneyEquals($amount, $remaining)) { $score += 45; $reasons[] = 'Exact amount'; $reasonCodes[] = 'amount'; }
             elseif ($remaining > 0 && $amount > 0 && abs($amount - $remaining) / max($amount, $remaining) <= 0.02) { $score += 20; $reasons[] = 'Amount within 2%'; $reasonCodes[] = 'amount_near'; }
@@ -625,6 +666,7 @@ class BankSyncCandidateMatcher
         while ($obj = $this->db->fetch_object($resql)) {
             $remaining = max(0, (float) $obj->amount - (float) $obj->paid_amount);
             if ($remaining <= 0.00001) continue;
+            $remaining = $this->unreservedAmount(BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION, (int) $obj->rowid, $remaining);
             $obj->_remaining = $remaining;
             $open[] = $obj;
         }
@@ -751,6 +793,7 @@ class BankSyncCandidateMatcher
         while ($obj = $this->db->fetch_object($resql)) {
             $remaining = max(0, (float) $obj->amount - (float) $obj->paid_amount);
             if ($remaining <= 0.00001) continue;
+            $remaining = $this->unreservedAmount(BankSyncMatchManager::TARGET_VAT, (int) $obj->rowid, $remaining);
             $obj->_remaining = $remaining;
             $open[] = $obj;
             if ($this->moneyEquals($amount, $remaining)) $exactIds[] = (int) $obj->rowid;
