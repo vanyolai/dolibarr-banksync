@@ -172,7 +172,7 @@ if ($action === 'scan_candidates') {
     if (!$user->hasRight('banksync', 'import')) accessforbidden();
     try {
         $matcher = new BankSyncCandidateMatcher($db, $entity);
-        $scanned = $matcher->refreshOpenTransactions($user->id, 100);
+        $scanned = $matcher->refreshOpenTransactions($user->id);
         setEventMessages($langs->trans('BankSyncTransactionsScanned', $scanned), null, 'mesgs');
     } catch (Exception $e) {
         setEventMessages($langs->trans('BankSyncCandidateSearchFailed', $e->getMessage()), null, 'errors');
@@ -231,39 +231,42 @@ if ($user->hasRight('banksync', 'import')) {
 
 print '<form method="GET" action="'.dol_escape_htmltag($_SERVER['PHP_SELF']).'">';
 print '<input type="hidden" name="mainmenu" value="bank"><input type="hidden" name="leftmenu" value="banksync_transactions">';
+// A wrapping flex row, not a table: a table would push the whole page wider than the screen.
 print '<table class="noborder centpercent" style="margin-bottom:12px">';
-print '<tr class="liste_titre"><th colspan="8">'.$langs->trans('BankSyncFilters').'</th></tr>';
-print '<tr class="oddeven">';
-print '<td><label>'.$langs->trans('BankSyncDateFrom').'<br><input type="date" name="filter_date_from" value="'.dol_escape_htmltag(isset($filters['filter_date_from']) ? $filters['filter_date_from'] : '').'"></label></td>';
-print '<td><label>'.$langs->trans('BankSyncDateTo').'<br><input type="date" name="filter_date_to" value="'.dol_escape_htmltag(isset($filters['filter_date_to']) ? $filters['filter_date_to'] : '').'"></label></td>';
-print '<td><label>'.$langs->trans('BankSyncBankEventType').'<br><select name="filter_event_type" class="flat"><option value="">'.$langs->trans('BankSyncAll').'</option>';
+print '<tr class="liste_titre"><th>'.$langs->trans('BankSyncFilters').'</th></tr>';
+print '<tr class="oddeven"><td><div style="display:flex;flex-wrap:wrap;gap:8px 16px;align-items:flex-end">';
+print '<label>'.$langs->trans('BankSyncDateFrom').'<br><input type="date" name="filter_date_from" value="'.dol_escape_htmltag(isset($filters['filter_date_from']) ? $filters['filter_date_from'] : '').'"></label>';
+print '<label>'.$langs->trans('BankSyncDateTo').'<br><input type="date" name="filter_date_to" value="'.dol_escape_htmltag(isset($filters['filter_date_to']) ? $filters['filter_date_to'] : '').'"></label>';
+print '<label>'.$langs->trans('BankSyncBankEventType').'<br><select name="filter_event_type" class="flat"><option value="">'.$langs->trans('BankSyncAll').'</option>';
 foreach (banksyncAllowedEventTypes() as $type) {
     $selected = isset($filters['filter_event_type']) && $filters['filter_event_type'] === $type ? ' selected' : '';
     print '<option value="'.dol_escape_htmltag($type).'"'.$selected.'>'.dol_escape_htmltag($langs->trans('BankSyncEventType_'.$type)).'</option>';
 }
-print '</select></label></td>';
-print '<td><label>'.$langs->trans('BankSyncTransactionCode').'<br><input class="width100" type="text" name="filter_code" value="'.dol_escape_htmltag(isset($filters['filter_code']) ? $filters['filter_code'] : '').'"></label></td>';
-print '<td><label>'.$langs->trans('BankSyncCounterparty').'<br><input class="minwidth200" type="text" name="filter_counterparty" value="'.dol_escape_htmltag(isset($filters['filter_counterparty']) ? $filters['filter_counterparty'] : '').'"></label></td>';
-print '<td><label>'.$langs->trans('BankSyncReference').'<br><input class="minwidth200" type="text" name="filter_reference" value="'.dol_escape_htmltag(isset($filters['filter_reference']) ? $filters['filter_reference'] : '').'"></label></td>';
-print '<td><label>'.$langs->trans('Status').'<br><select name="filter_status" class="flat"><option value="">'.$langs->trans('BankSyncAll').'</option>';
+print '</select></label>';
+print '<label>'.$langs->trans('BankSyncTransactionCode').'<br><input class="width100" type="text" name="filter_code" value="'.dol_escape_htmltag(isset($filters['filter_code']) ? $filters['filter_code'] : '').'"></label>';
+print '<label>'.$langs->trans('BankSyncCounterparty').'<br><input class="minwidth200" type="text" name="filter_counterparty" value="'.dol_escape_htmltag(isset($filters['filter_counterparty']) ? $filters['filter_counterparty'] : '').'"></label>';
+print '<label>'.$langs->trans('BankSyncReference').'<br><input class="minwidth200" type="text" name="filter_reference" value="'.dol_escape_htmltag(isset($filters['filter_reference']) ? $filters['filter_reference'] : '').'"></label>';
+print '<label>'.$langs->trans('Status').'<br><select name="filter_status" class="flat"><option value="">'.$langs->trans('BankSyncAll').'</option>';
 foreach (banksyncAllowedStatuses() as $status) {
     $selected = isset($filters['filter_status']) && $filters['filter_status'] === $status ? ' selected' : '';
     print '<option value="'.dol_escape_htmltag($status).'"'.$selected.'>'.dol_escape_htmltag(banksyncTransactionStatusPresentation($langs, $status)['label']).'</option>';
 }
-print '</select></label></td>';
-print '<td class="right valignbottom nowrap"><button type="submit" class="button">'.$langs->trans('BankSyncApplyFilters').'</button> <a class="button" href="'.dol_buildpath('/banksync/transactions.php', 1).'?mainmenu=bank&leftmenu=banksync_transactions">'.$langs->trans('BankSyncClearFilters').'</a></td>';
-print '</tr></table></form>';
+print '</select></label>';
+print '<div class="nowrap" style="margin-left:auto"><button type="submit" class="button">'.$langs->trans('BankSyncApplyFilters').'</button> <a class="button" href="'.dol_buildpath('/banksync/transactions.php', 1).'?mainmenu=bank&leftmenu=banksync_transactions">'.$langs->trans('BankSyncClearFilters').'</a></div>';
+print '</div></td></tr></table></form>';
 
 print banksyncCompactPagination($langs, $page, $totalPages, $totalRows, $filters);
 
-print '<div class="div-table-responsive"><table class="noborder centpercent">';
+// Dolibarr's content area grows with its widest child, so the scroll container must not report
+// the table's width; otherwise the page itself becomes wider than the screen.
+print '<div class="div-table-responsive" style="contain:inline-size"><table class="noborder centpercent">';
 print '<tr class="liste_titre"><th>'.$langs->trans('BankSyncBookingDate').'</th><th>'.$langs->trans('BankSyncBankEventType').'</th><th>'.$langs->trans('BankSyncTransactionCode').'</th><th>'.$langs->trans('BankSyncCounterparty').'</th><th>'.$langs->trans('BankSyncReference').'</th><th>'.$langs->trans('BankSyncDolibarrBankAccount').'</th><th class="right">'.$langs->trans('Amount').'</th><th>'.$langs->trans('BankSyncReconciliation').'</th><th>'.$langs->trans('Status').'</th></tr>';
 
 $num = 0;
 if ($resql) {
     while ($obj = $db->fetch_object($resql)) {
         $num++;
-        print '<tr id="banksync-tx-'.(int) $obj->rowid.'" class="oddeven"><td>'.dol_escape_htmltag((string) $obj->booking_date).'</td><td>';
+        print '<tr id="banksync-tx-'.(int) $obj->rowid.'" class="oddeven"><td class="nowrap">'.dol_escape_htmltag((string) $obj->booking_date).'</td><td>';
         $eventType = !empty($obj->bank_event_type) ? $obj->bank_event_type : 'other';
         print dol_escape_htmltag($langs->trans('BankSyncEventType_'.$eventType));
         if (!empty($obj->dolibarr_payment_code)) print '<br><span class="opacitymedium small">'.dol_escape_htmltag($obj->dolibarr_payment_code).'</span>';
@@ -296,13 +299,13 @@ if ($resql) {
             $cp = banksyncListConfidencePresentation($langs, $confidence);
             $manual = ((string) $obj->match_method === 'manual');
             if ((string) $obj->match_status === 'confirmed') {
-                print '<span class="badge badge-status4">'.dol_escape_htmltag($targetLabel).' — '.($manual ? $langs->trans('BankSyncManual') : $confidence.'%').'</span>';
+                print '<span class="badge badge-status4" style="white-space:normal">'.dol_escape_htmltag($targetLabel).' — '.($manual ? $langs->trans('BankSyncManual') : $confidence.'%').'</span>';
                 print '<br><span class="small opacitymedium">'.$langs->trans('BankSyncMatchConfirmedStatus').'</span>';
             } elseif ((string) $obj->match_status === 'posted') {
-                print '<span class="badge badge-status6">'.dol_escape_htmltag($targetLabel).' — '.($manual ? $langs->trans('BankSyncManual') : $confidence.'%').'</span>';
+                print '<span class="badge badge-status6" style="white-space:normal">'.dol_escape_htmltag($targetLabel).' — '.($manual ? $langs->trans('BankSyncManual') : $confidence.'%').'</span>';
                 print '<br><span class="small opacitymedium">'.$langs->trans('BankSyncMatchPostedStatus').'</span>';
             } else {
-                print '<span class="badge '.dol_escape_htmltag($cp['class']).'">'.dol_escape_htmltag($targetLabel).' — '.$confidence.'%</span>';
+                print '<span class="badge '.dol_escape_htmltag($cp['class']).'" style="white-space:normal">'.dol_escape_htmltag($targetLabel).' — '.$confidence.'%</span>';
                 print '<br><span class="small opacitymedium">'.dol_escape_htmltag($cp['label']).'</span>';
             }
             print '<br><a class="small" onclick="'.dol_escape_htmltag($rememberReturn).'" href="'.dol_escape_htmltag($reconcileUrl).'">'.$langs->trans('BankSyncReview').'</a>';

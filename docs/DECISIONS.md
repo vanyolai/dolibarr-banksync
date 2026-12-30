@@ -37,7 +37,7 @@ Notes:
 - A `100%` confidence score by itself is **not** sufficient for automatic confirmation.
 - A customer- or supplier-invoice candidate may be auto-confirmed only when all of the following are true:
   - it is the single qualifying strict candidate for the transaction;
-  - the bank amount exactly equals the invoice's remaining amount;
+  - the bank amount equals the invoice's remaining amount, exactly or within the rounding tolerance below (HUF: ±1 HUF);
   - the bank reference contains the full invoice/customer/supplier reference (`reference` signal, not merely a partial reference);
   - there is a strong identity signal: exact normalized partner-name match or matching registered partner bank account;
   - the transaction has no already confirmed/posted allocation;
@@ -50,6 +50,8 @@ Notes:
   - workflow: suggested / confirmed / rejected / posted
 - Manual reconciliation is always available even when the automatic matcher produces no candidate.
 - Card transactions require merchant-aware matching because provider merchant text often differs from the legal Dolibarr partner name and card rows do not expose a usable partner IBAN.
+- Payment gateways put their own prefix before the merchant (`SIMPLEP*powerbizt`, `SIMPLEP*RIEL.HU`). The prefix and a web-address ending are dropped, and the rest is compared with the partner name from the start of any word, because the merchant text is often cut off.
+- A transfer to a clearly identified partner gets a higher score when exactly one of the partner's open invoices has that amount. It remains advisory without the invoice reference.
 - For card transactions, a strong normalized merchant-name <-> partner-name match is sufficient to surface open supplier invoices as candidates even when amount/reference/date evidence is weak. Such candidates remain advisory and must still be confirmed manually unless they independently satisfy the strict invoice auto-confirm rules above.
 - Card candidate ranking should use amount proximity and date proximity to rank multiple open invoices from the same merchant, but weak amount/date evidence must not suppress an otherwise clear merchant relationship.
 - Salary matching uses the salary period (`salary.datesp` / `salary.dateep`) as its primary temporal evidence. `salary.datep` is the payment date and may be empty before the salary is paid, so it must not be the field that excludes an otherwise valid unpaid salary candidate.
@@ -80,6 +82,7 @@ Notes:
   - HUF: ±1 HUF
   - other currencies: ±0.01 currency units
 - If the difference is within tolerance, the transaction may be considered `matched`, but the difference must remain visible as a rounding difference and must not be silently discarded.
+- When 1 HUF less than the invoice was paid, the allocation is the paid amount and posting is possible, but the invoice keeps 1 HUF open. When 1 HUF more was paid, posting stays blocked by the rule below.
 - Native posting must preserve bank-account accuracy; rounding differences may need their own accounting/bank adjustment depending on the accountant's preferred treatment.
 - Until an accountant-approved native rounding rule exists, a non-zero tolerated rounding difference may be shown as `matched` for reconciliation purposes but must block actual native posting.
 
