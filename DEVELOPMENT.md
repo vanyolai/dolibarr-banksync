@@ -11,7 +11,7 @@ consumer prefix:  htdocs/custom/banksync
 subtree mode:     squashed
 ```
 
-Current production/integration version: **0.6.17**.
+Current production/integration version: **0.6.18**.
 
 ## Architectural model
 
@@ -80,7 +80,7 @@ Important current restrictions intentionally block unsafe posting:
 5. Implement social-contribution/tax posting through native workflows.
 6. Add an unmatched-generic-bank workflow.
 7. Add a button that reverses a posting; so far the native payment has to be deleted in Dolibarr, after which the transaction reopens.
-8. Add Wise API provider.
+8. Tell the Wise fee of card payments apart over the API, if Wise allows it.
 9. Add CAMT.053 / MT940 providers.
 
 Each financial-posting milestone requires DB-backed integration and representative sandbox acceptance; syntax tests are insufficient.

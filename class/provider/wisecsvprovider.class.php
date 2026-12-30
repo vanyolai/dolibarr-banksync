@@ -19,6 +19,8 @@ class WiseCsvProvider implements BankDataProviderInterface
     const ACCOUNT_NUMBER = 'WISE';
     /** Code of the fee entries that this parser splits off. */
     const CODE_FEE = 'FEE';
+    /** Marks an entry of the API whose amount includes a fee that only the CSV export states. */
+    const RAW_FEE_INCLUDED = 'banksync_fee_included';
 
     const COL_ID = 0;
     const COL_STATUS = 1;
@@ -56,6 +58,12 @@ class WiseCsvProvider implements BankDataProviderInterface
     public function getSourceType()
     {
         return 'file';
+    }
+
+    /** Id of an entry, the same for the CSV export and the API. */
+    public static function entryId($id, $side, $currency)
+    {
+        return hash('sha256', implode("\x1f", array(self::PROVIDER_KEY, $id, $side, $currency)));
     }
 
     /** Rows of the last file that moved no money: pending, cancelled or refunded ones. */
@@ -183,7 +191,7 @@ class WiseCsvProvider implements BankDataProviderInterface
         $transaction->accountNumber = self::ACCOUNT_NUMBER;
         $transaction->externalTransactionId = $base['id'];
         // Only the id and the side: Wise may complete the other fields of a row later.
-        $transaction->externalEntryId = hash('sha256', implode("\x1f", array($this->getKey(), $base['id'], $side, $currency)));
+        $transaction->externalEntryId = self::entryId($base['id'], $side, $currency);
         $transaction->valueDate = $base['date'];
         $transaction->bookingDate = $base['date'];
         $transaction->direction = $amount[0] === '-' ? 'debit' : 'credit';

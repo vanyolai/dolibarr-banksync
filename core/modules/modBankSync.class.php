@@ -23,7 +23,7 @@ class modBankSync extends DolibarrModules
         $this->name = preg_replace('/^mod/i', '', get_class($this));
         $this->description = 'BankSyncDescription';
         $this->descriptionlong = 'BankSyncDescriptionLong';
-        $this->version = '0.6.17';
+        $this->version = '0.6.18';
         $this->const_name = 'MAIN_MODULE_'.strtoupper($this->name);
         $this->picto = 'bank';
 
@@ -59,6 +59,24 @@ class modBankSync extends DolibarrModules
             $conf->banksync = new stdClass();
             $conf->banksync->enabled = 0;
         }
+
+        $this->cronjobs = array(
+            0 => array(
+                'label' => 'BankSyncWiseSync',
+                'jobtype' => 'method',
+                'class' => '/banksync/class/banksyncwisesync.class.php',
+                'objectname' => 'BankSyncWiseSync',
+                'method' => 'runScheduledSync',
+                'parameters' => '',
+                'comment' => 'BankSyncWiseAutoHelp',
+                'frequency' => 4,
+                'unitfrequency' => 3600,
+                // The setting of the module turns the synchronization on and off.
+                'status' => 1,
+                'test' => 'isModEnabled("banksync") && getDolGlobalInt("BANKSYNC_WISE_AUTO_SYNC")',
+                'priority' => 50,
+            ),
+        );
 
         $this->rights = array();
         $r = 0;
