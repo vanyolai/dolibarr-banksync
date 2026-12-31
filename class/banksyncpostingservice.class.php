@@ -9,6 +9,8 @@ require_once DOL_DOCUMENT_ROOT.'/compta/bank/class/account.class.php';
 require_once DOL_DOCUMENT_ROOT.'/compta/bank/class/paymentvarious.class.php';
 require_once DOL_DOCUMENT_ROOT.'/compta/sociales/class/chargesociales.class.php';
 require_once DOL_DOCUMENT_ROOT.'/compta/sociales/class/paymentsocialcontribution.class.php';
+require_once DOL_DOCUMENT_ROOT.'/salaries/class/salary.class.php';
+require_once DOL_DOCUMENT_ROOT.'/salaries/class/paymentsalary.class.php';
 require_once DOL_DOCUMENT_ROOT.'/compta/tva/class/tva.class.php';
 require_once DOL_DOCUMENT_ROOT.'/compta/tva/class/paymentvat.class.php';
 require_once DOL_DOCUMENT_ROOT.'/societe/class/societe.class.php';
@@ -173,6 +175,7 @@ class BankSyncPostingService
             BankSyncMatchManager::TARGET_SUPPLIER_INVOICE,
             BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION,
             BankSyncMatchManager::TARGET_VAT,
+            BankSyncMatchManager::TARGET_SALARY,
         ), true)) {
             $preview['errors'][] = 'BankSyncPostingTargetNotSupportedYet';
             return $preview;
@@ -230,6 +233,18 @@ class BankSyncPostingService
                 $ref = '#'.(int) $vat->id;
                 $label = trim((string) $vat->label) !== '' ? (string) $vat->label : 'VAT';
                 $url = '/compta/tva/card.php?id='.(int) $vat->id;
+            } elseif ($targetType === BankSyncMatchManager::TARGET_SALARY) {
+                $salary = new Salary($this->db);
+                if ($salary->fetch((int) $match->target_id) <= 0 || (int) $salary->id <= 0) { // fetch() returns 1 for a missing salary too
+                    $preview['errors'][] = 'BankSyncPostingSalaryNotFound';
+                    continue;
+                }
+                $remaining = (float) $salary->amount - (float) $salary->getSommePaiement();
+                $ref = trim((string) $salary->ref) !== '' ? (string) $salary->ref : '#'.(int) $salary->id;
+                $employee = new User($this->db);
+                $label = (int) $salary->fk_user > 0 && $employee->fetch((int) $salary->fk_user) > 0 ? $employee->getFullName($GLOBALS['langs']) : trim((string) $salary->label);
+                if (!empty($salary->dateep)) $label .= ' ['.dol_print_date($salary->datesp, 'day').' – '.dol_print_date($salary->dateep, 'day').']';
+                $url = '/salaries/card.php?id='.(int) $salary->id;
             } elseif ($targetType === BankSyncMatchManager::TARGET_CUSTOMER_INVOICE) {
                 $invoice = new Facture($this->db);
                 if ($invoice->fetch((int) $match->target_id) <= 0) {
@@ -283,10 +298,11 @@ class BankSyncPostingService
 
         if (!$existingIsPosted && $targetType === BankSyncMatchManager::TARGET_CUSTOMER_INVOICE && (float) $transaction->amount < 0) $preview['errors'][] = 'BankSyncPostingUnexpectedDirection';
         if (!$existingIsPosted && $targetType === BankSyncMatchManager::TARGET_SUPPLIER_INVOICE && (float) $transaction->amount > 0) $preview['errors'][] = 'BankSyncPostingUnexpectedDirection';
-        if (!$existingIsPosted && in_array($targetType, array(BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION, BankSyncMatchManager::TARGET_VAT), true) && (float) $transaction->amount > 0) $preview['errors'][] = 'BankSyncPostingUnexpectedDirection';
+        if (!$existingIsPosted && in_array($targetType, array(BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION, BankSyncMatchManager::TARGET_VAT, BankSyncMatchManager::TARGET_SALARY), true) && (float) $transaction->amount > 0) $preview['errors'][] = 'BankSyncPostingUnexpectedDirection';
 
         if ($targetType === BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION && count($preview['rows']) > 1) $preview['warnings'][] = 'BankSyncPostingSocialContributionSplitBankLines';
         if ($targetType === BankSyncMatchManager::TARGET_VAT && count($preview['rows']) > 1) $preview['warnings'][] = 'BankSyncPostingVatSplitBankLines';
+        if ($targetType === BankSyncMatchManager::TARGET_SALARY && count($preview['rows']) > 1) $preview['warnings'][] = 'BankSyncPostingSalarySplitBankLines';
 
         if (count($thirdpartyTotals) > 1) {
             $preview['warnings'][] = 'BankSyncPostingPartnerSplitBankLines';
@@ -396,6 +412,8 @@ class BankSyncPostingService
                 $native = $this->postSocialContributions($transaction, $preview, $user);
             } elseif ((string) $preview['kind'] === BankSyncMatchManager::TARGET_VAT) {
                 $native = $this->postVatPayments($transaction, $preview, $user);
+            } elseif ((string) $preview['kind'] === BankSyncMatchManager::TARGET_SALARY) {
+                $native = $this->postSalaries($transaction, $preview, $user);
             } elseif ((string) $preview['kind'] === BankSyncMatchManager::TARGET_BANK_FEE) {
                 $native = $this->postBankFee($transaction, $preview, $user);
             } elseif ((string) $preview['kind'] === BankSyncMatchManager::TARGET_INTERNAL_TRANSFER) {
@@ -475,6 +493,7 @@ class BankSyncPostingService
             elseif ($type === BankSyncMatchManager::TARGET_SUPPLIER_INVOICE) $target = new FactureFournisseur($this->db);
             elseif ($type === BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION) $target = new ChargeSociales($this->db);
             elseif ($type === BankSyncMatchManager::TARGET_VAT) $target = new Tva($this->db);
+            elseif ($type === BankSyncMatchManager::TARGET_SALARY) $target = new Salary($this->db);
             else continue;
             if ($target->fetch((int) $row['target_id']) <= 0 || $target->setPaid($user) < 0) throw new RuntimeException('BankSyncPostingFractionSettleFailed');
         }
@@ -578,6 +597,47 @@ class BankSyncPostingService
             'native_object_type' => 'payment_social',
             'native_object_id' => (int) $first['native_object_id'],
             'bank_line_id' => (int) $first['bank_line_id'],
+            'items' => $items,
+        );
+    }
+
+    /** @return array<string,mixed> One native payment with its own bank line for each salary, as Dolibarr links them one to one */
+    private function postSalaries($transaction, $preview, $user)
+    {
+        $items = array();
+        foreach ($preview['rows'] as $row) {
+            $salaryId = (int) $row['target_id'];
+            $amount = (float) $row['allocated_amount'];
+            $payment = new PaymentSalary($this->db);
+            $payment->fk_salary = $salaryId;
+            $payment->datep = $this->sqlDateToTimestamp((string) $preview['booking_date']);
+            $payment->datev = $payment->datep;
+            $payment->amounts = array($salaryId => $amount);
+            $payment->fk_typepayment = (int) $preview['payment_mode_id'];
+            $payment->num_payment = $this->bankReference($transaction);
+            $payment->note = $this->auditNote($transaction);
+            $payment->note_private = $payment->note;
+
+            $paymentId = $payment->create($user, 1);
+            if ($paymentId <= 0) throw new RuntimeException($payment->error ? $payment->error : 'BankSyncPostingPaymentCreateFailed');
+            $result = $payment->addPaymentToBank($user, 'payment_salary', '(SalaryPayment)', (int) $preview['bank_account_id'], '', '');
+            if ($result <= 0) throw new RuntimeException($payment->error ? $payment->error : 'BankSyncPostingBankLineCreateFailed');
+            if ($payment->fetch((int) $paymentId) <= 0 || (int) $payment->fk_bank <= 0) throw new RuntimeException('BankSyncPostingBankLineCreateFailed');
+
+            $items[] = array(
+                'target_type' => BankSyncMatchManager::TARGET_SALARY,
+                'target_id' => $salaryId,
+                'native_object_type' => 'payment_salary',
+                'native_object_id' => (int) $paymentId,
+                'bank_line_id' => (int) $payment->fk_bank,
+                'amount' => $amount,
+            );
+        }
+        if (empty($items)) throw new RuntimeException('BankSyncPostingNoConfirmedMatches');
+        return array(
+            'native_object_type' => 'payment_salary',
+            'native_object_id' => (int) $items[0]['native_object_id'],
+            'bank_line_id' => (int) $items[0]['bank_line_id'],
             'items' => $items,
         );
     }

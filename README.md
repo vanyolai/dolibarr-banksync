@@ -315,12 +315,10 @@ GitHub Actions also runs `php -l` against every PHP file on pushes and pull requ
 1. Validate native customer/supplier invoice posting against real full and partial payments.
 2. Validate `PaymentVarious` bank-fee posting and settle the accounting account with the accountant.
 3. Implement the refund of a credit note.
-4. Implement native salary posting through `PaymentSalary`.
-5. Implement native social-contribution/tax posting through the corresponding Dolibarr workflow.
-6. Add controlled internal-transfer and unmatched-generic-bank workflows.
-7. Add a button that reverses a posting; so far the native payment has to be deleted in Dolibarr, after which the transaction reopens.
-8. Tell the Wise fee of card payments apart over the API too, if Wise opens it to personal tokens.
-9. Add CAMT.053 / MT940 statement providers.
+4. Add controlled internal-transfer and unmatched-generic-bank workflows.
+5. Add a button that reverses a posting; so far the native payment has to be deleted in Dolibarr, after which the transaction reopens.
+6. Tell the Wise fee of card payments apart over the API too, if Wise opens it to personal tokens.
+7. Add CAMT.053 / MT940 statement providers.
 
 ## License
 

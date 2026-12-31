@@ -388,3 +388,6 @@ BankSyncReturnedOtherTaken=The other transaction of the pair is already matched 
 BankSyncReturnedOtherPosted=One transaction of the pair is already posted. Delete its posting in Dolibarr first.
 BankSyncPostingReturnedAccountRequired=To post a mistaken payment, set the accounting account for mistaken payments in the BankSync setup.
 BankSyncPostingReturnedAccountInvalid=The accounting account for mistaken payments is not in the active chart of accounts. Correct it in the BankSync setup.
+BankSyncPostingNativeSalary=Native salary payment with its linked bank line
+BankSyncPostingSalaryNotFound=The matched salary no longer exists in Dolibarr.
+BankSyncPostingSalarySplitBankLines=Dolibarr stores a separate payment for each salary, so each salary gets its own bank line. Together they give the full bank amount.
