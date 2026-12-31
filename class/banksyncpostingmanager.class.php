@@ -18,6 +18,7 @@ class BankSyncPostingManager
         'payment_supplier' => 'paiementfourn',
         'payment_social' => 'paiementcharge',
         'payment_vat' => 'payment_vat',
+        'payment_salary' => 'payment_salary',
         'payment_various' => 'payment_various',
         'bank_transfer' => 'bank',
     );

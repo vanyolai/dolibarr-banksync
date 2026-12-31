@@ -128,6 +128,7 @@ class BankSyncTransactionCard extends CommonObject
         $files = array(
             'payment' => array('/compta/paiement/class/paiement.class.php', 'Paiement'),
             'payment_supplier' => array('/fourn/class/paiementfourn.class.php', 'PaiementFourn'),
+            'payment_salary' => array('/salaries/class/paymentsalary.class.php', 'PaymentSalary'),
             'payment_various' => array('/compta/bank/class/paymentvarious.class.php', 'PaymentVarious'),
         );
         if (isset($files[$type])) {

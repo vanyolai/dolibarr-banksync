@@ -60,6 +60,7 @@ function banksyncPostingOperationLabel($langs, $kind)
         case BankSyncMatchManager::TARGET_SUPPLIER_INVOICE: return $langs->trans('BankSyncPostingNativeSupplierPayment');
         case BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION: return $langs->trans('BankSyncPostingNativeSocialContribution');
         case BankSyncMatchManager::TARGET_VAT: return $langs->trans('BankSyncPostingNativeVatPayment');
+        case BankSyncMatchManager::TARGET_SALARY: return $langs->trans('BankSyncPostingNativeSalary');
         case BankSyncMatchManager::TARGET_BANK_FEE: return $langs->trans('BankSyncPostingNativeBankFee');
         case BankSyncMatchManager::TARGET_INTERNAL_TRANSFER: return $langs->trans('BankSyncPostingNativeTransfer');
         case BankSyncMatchManager::TARGET_RETURNED_PAYMENT: return $langs->trans('BankSyncPostingNativeReturned');
@@ -76,6 +77,7 @@ function banksyncNativeObjectUrl($type, $id)
         case 'payment_supplier': return '/fourn/paiement/card.php?id='.$id;
         case 'payment_social': return '/compta/payment_sc/card.php?id='.$id;
         case 'payment_vat': return '/compta/tva/payments.php?mode=tvaonly';
+        case 'payment_salary': return '/salaries/payment_salary/card.php?id='.$id;
         case 'payment_various': return '/compta/bank/various_payment/card.php?id='.$id;
         case 'bank_transfer': return '/compta/bank/line.php?rowid='.$id;
         default: return '';

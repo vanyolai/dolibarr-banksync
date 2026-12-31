@@ -388,3 +388,6 @@ BankSyncReturnedOtherTaken=A pár másik tétele már mással van egyeztetve, fi
 BankSyncReturnedOtherPosted=A pár egyik tétele már le van könyvelve. Előbb annak a könyvelését töröld a Dolibarrban.
 BankSyncPostingReturnedAccountRequired=A téves utalás könyveléséhez add meg a téves utalások főkönyvi számát a BankSync beállításaiban.
 BankSyncPostingReturnedAccountInvalid=A téves utalásokhoz megadott főkönyvi szám nem szerepel az aktív számlatükörben. Javítsd a BankSync beállításaiban.
+BankSyncPostingNativeSalary=Natív munkabérfizetés és a hozzá kapcsolt banki sor
+BankSyncPostingSalaryNotFound=Az egyeztetett munkabér már nem található a Dolibarrban.
+BankSyncPostingSalarySplitBankLines=A Dolibarr minden munkabérhez külön fizetést tárol, ezért munkabérenként külön banki sor készül. Együtt a teljes banki összeget adják.

@@ -155,7 +155,7 @@ Notes:
   - supplier invoice -> `PaiementFourn::create()` + inherited `addPaymentToBank()`
   - internal transfer -> `Account::addline()` on both accounts + `Account::add_url_line()`, as Dolibarr's own transfer screen does; the statement posted second links to the booked line (same accounts and amount, at most 7 days apart) instead of booking it again
   - bank fees -> `PaymentVarious::create()`; Dolibarr itself creates and links the bank line through `Account::addline()`
-- Planned later native targets include salary (`PaymentSalary`) and social contribution/tax (`PaymentSocialContribution` or the corresponding native workflow).
+  - salary -> `PaymentSalary::create()` + `PaymentSalary::addPaymentToBank()`, one payment and bank line for each salary; it needs Dolibarr's own right for writing salaries
 - Viewing the preview never creates a native record.
 - Actual posting requires the dedicated BankSync `post` permission and the corresponding native Dolibarr permission.
 - Posting is idempotent. `llx_banksync_posting` has a unique `(entity, fk_transaction)` boundary and stores the resulting native object type/id plus native bank-line id. A transaction cannot be posted twice.
