@@ -26,4 +26,11 @@ foreach ($cases as $case) {
         exit(1);
     }
 }
+// 2: a mistake, 1: money sent back, 0: neither
+foreach (array('u4/26/66 helyesbítő téves utalása' => 2, 'TÉVEDÉSBŐL érkezett összeg' => 2, 'Visszautalás' => 1, 'U4/26/66' => 0, 'Kötéves bérlet' => 0) as $text => $marker) {
+    if (BankSyncCandidateMatcher::returnMarker($text) !== $marker) {
+        fwrite(STDERR, 'Return marker of "'.$text.'": expected '.$marker.PHP_EOL);
+        exit(1);
+    }
+}
 echo "BankSync reference smoke test passed.\n";

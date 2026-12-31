@@ -109,6 +109,7 @@ function banksyncTargetFilters()
         'salary' => array('salary'),
         'taxes' => array('social_contribution', 'vat', 'tax'),
         'internal_transfer' => array('internal_transfer'),
+        'returned_payment' => array('returned_payment'),
         'bank_fee' => array('bank_fee'),
     );
 }

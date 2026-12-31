@@ -165,6 +165,9 @@ class BankSyncPostingService
         if ($targetType === BankSyncMatchManager::TARGET_INTERNAL_TRANSFER) {
             return $this->buildTransferPreview($transaction, $settlements, $preview, $existingIsPosted);
         }
+        if ($targetType === BankSyncMatchManager::TARGET_RETURNED_PAYMENT) {
+            return $this->buildReturnedPreview($transaction, $settlements, $preview, $existingIsPosted);
+        }
         if (!in_array($targetType, array(
             BankSyncMatchManager::TARGET_CUSTOMER_INVOICE,
             BankSyncMatchManager::TARGET_SUPPLIER_INVOICE,
@@ -397,6 +400,8 @@ class BankSyncPostingService
                 $native = $this->postBankFee($transaction, $preview, $user);
             } elseif ((string) $preview['kind'] === BankSyncMatchManager::TARGET_INTERNAL_TRANSFER) {
                 $native = $this->postTransfer($transaction, $preview, $user);
+            } elseif ((string) $preview['kind'] === BankSyncMatchManager::TARGET_RETURNED_PAYMENT) {
+                $native = $this->postReturned($transaction, $preview, $user);
             } else {
                 throw new RuntimeException('BankSyncPostingTargetNotSupportedYet');
             }
@@ -625,6 +630,56 @@ class BankSyncPostingService
     {
         $label = trim((string) $transaction->transaction_type) !== '' ? (string) $transaction->transaction_type : 'Bank fee';
         $payment = $this->createVariousPayment($transaction, $preview, $user, abs((float) $transaction->amount), ((float) $transaction->amount < 0) ? 0 : 1, $label, (string) $preview['bank_fee_accountancy_code']);
+        return array('native_object_type' => 'payment_various', 'native_object_id' => (int) $payment->id, 'bank_line_id' => (int) $payment->fk_bank, 'items' => array());
+    }
+
+    /**
+     * Money sent by mistake and its return settle no document. Each side is a various payment on
+     * the same account, where the two cancel out.
+     *
+     * @return array<string,mixed>
+     */
+    private function buildReturnedPreview($transaction, array $settlements, array $preview, $existingIsPosted)
+    {
+        $preview['kind'] = BankSyncMatchManager::TARGET_RETURNED_PAYMENT;
+        $otherId = (int) $settlements[0]->target_id;
+        if (count($settlements) !== 1) $preview['errors'][] = 'BankSyncPostingMixedTargetTypes';
+        $preview['payment_code'] = trim((string) $transaction->dolibarr_payment_code) !== '' ? trim((string) $transaction->dolibarr_payment_code) : 'VIR';
+        $preview['payment_mode_id'] = (int) dol_getIdFromCode($this->db, $preview['payment_code'], 'c_paiement', 'code', 'id', 1);
+        $preview['returned_accountancy_code'] = trim(getDolGlobalString('BANKSYNC_RETURNED_ACCOUNTANCY_CODE'));
+        if (!$existingIsPosted) {
+            if ($preview['payment_mode_id'] <= 0) $preview['errors'][] = 'BankSyncPostingPaymentCodeNotFound';
+            if ($this->matchManager->returnedCounterpart($otherId) !== (int) $transaction->rowid) $preview['errors'][] = 'BankSyncReturnedOtherTaken';
+            if (isModEnabled('accounting')) {
+                $accountingAccount = new AccountingAccount($this->db);
+                if ($preview['returned_accountancy_code'] === '') $preview['errors'][] = 'BankSyncPostingReturnedAccountRequired';
+                elseif ($accountingAccount->fetch(0, $preview['returned_accountancy_code'], 1) <= 0 || empty($accountingAccount->active)) $preview['errors'][] = 'BankSyncPostingReturnedAccountInvalid';
+            }
+        }
+        $preview['rows'][] = array(
+            'target_type' => BankSyncMatchManager::TARGET_RETURNED_PAYMENT,
+            'target_id' => $otherId,
+            'match_id' => (int) $settlements[0]->rowid,
+            'ref' => '#'.$otherId,
+            'label' => (string) $transaction->reference,
+            'thirdparty' => (string) $transaction->counterparty_name,
+            'allocated_amount' => abs((float) $transaction->amount),
+            'remaining_before' => null,
+            'remaining_after' => null,
+            'url' => '/banksync/reconcile.php?id='.$otherId,
+        );
+        $preview = $this->flagDuplicate($transaction, $preview, $existingIsPosted);
+        $preview['postable'] = empty($preview['errors']);
+        return $preview;
+    }
+
+    /** @return array<string,mixed> */
+    private function postReturned($transaction, array $preview, $user)
+    {
+        global $langs;
+        $langs->load('banksync@banksync');
+        $label = dol_trunc($langs->transnoentitiesnoconv('BankSyncTarget_returned_payment').': '.(string) $transaction->counterparty_name, 250);
+        $payment = $this->createVariousPayment($transaction, $preview, $user, abs((float) $transaction->amount), (float) $transaction->amount < 0 ? 0 : 1, $label, (string) $preview['returned_accountancy_code']);
         return array('native_object_type' => 'payment_various', 'native_object_id' => (int) $payment->id, 'bank_line_id' => (int) $payment->fk_bank, 'items' => array());
     }
 

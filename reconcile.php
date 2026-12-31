@@ -68,7 +68,9 @@ function banksyncPostApproved($db, $entity, $transactionId, $user, $langs)
     if (GETPOST('token', 'alpha') !== currentToken()) return false;
     $row = (new BankSyncCandidateMatcher($db, $entity))->fetchTransaction($transactionId);
     if (!$row || (string) $row->status !== 'matched') return false;
-    $result = (new BankSyncBulkPosting($db, $entity))->post(array($transactionId), $user);
+    // The two sides of a returned payment were approved together.
+    $ids = array_filter(array($transactionId, (new BankSyncMatchManager($db, $entity))->returnedCounterpart($transactionId)));
+    $result = (new BankSyncBulkPosting($db, $entity))->post($ids, $user);
     banksyncPostingResultMessages($langs, $result);
     return !empty($result['posted']);
 }

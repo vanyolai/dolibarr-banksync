@@ -62,6 +62,7 @@ function banksyncPostingOperationLabel($langs, $kind)
         case BankSyncMatchManager::TARGET_VAT: return $langs->trans('BankSyncPostingNativeVatPayment');
         case BankSyncMatchManager::TARGET_BANK_FEE: return $langs->trans('BankSyncPostingNativeBankFee');
         case BankSyncMatchManager::TARGET_INTERNAL_TRANSFER: return $langs->trans('BankSyncPostingNativeTransfer');
+        case BankSyncMatchManager::TARGET_RETURNED_PAYMENT: return $langs->trans('BankSyncPostingNativeReturned');
         default: return $langs->trans('BankSyncPostingTargetNotSupportedYet');
     }
 }

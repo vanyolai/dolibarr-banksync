@@ -19,6 +19,8 @@ class BankSyncMatchManager
     const TARGET_TAX = 'tax';
     const TARGET_BANK_FEE = 'bank_fee';
     const TARGET_INTERNAL_TRANSFER = 'internal_transfer';
+    /** The opposite bank transaction of money sent by mistake and sent back; both point at each other. */
+    const TARGET_RETURNED_PAYMENT = 'returned_payment';
     const TARGET_OTHER = 'other';
 
     /** Start of the match method when the partner is known only from earlier matches. */
@@ -35,6 +37,7 @@ class BankSyncMatchManager
         self::TARGET_SOCIAL_CONTRIBUTION => 'chargesociales',
         self::TARGET_VAT => 'tva',
         self::TARGET_INTERNAL_TRANSFER => 'bank_account',
+        self::TARGET_RETURNED_PAYMENT => 'banksync_transaction',
     );
 
     /** @var DoliDB */
@@ -109,7 +112,7 @@ class BankSyncMatchManager
         if (!in_array($status, array('suggested', 'confirmed', 'rejected', 'posted'), true)) {
             throw new InvalidArgumentException('Invalid reconciliation status.');
         }
-        $sql = 'SELECT fk_transaction FROM '.$this->db->prefix().'banksync_match';
+        $sql = 'SELECT fk_transaction, target_type, target_id FROM '.$this->db->prefix().'banksync_match';
         $sql .= ' WHERE rowid = '.((int) $matchId).' AND entity = '.$this->entity;
         if ((int) $transactionId > 0) $sql .= ' AND fk_transaction = '.((int) $transactionId);
         $sql .= ' LIMIT 1';
@@ -119,6 +122,11 @@ class BankSyncMatchManager
         $this->db->free($resql);
         if (!$obj) throw new RuntimeException('Reconciliation match not found.');
         $actualTransactionId = (int) $obj->fk_transaction;
+        if ((string) $obj->target_type === self::TARGET_RETURNED_PAYMENT && in_array($status, array('confirmed', 'rejected'), true)) {
+            if ($status === 'confirmed') $this->confirmReturnedPayment($actualTransactionId, (int) $obj->target_id, 0, 'manual', $userId);
+            else $this->rejectReturnedPayment($actualTransactionId, (int) $obj->target_id, $userId);
+            return;
+        }
 
         $sql = 'UPDATE '.$this->db->prefix().'banksync_match';
         $sql .= " SET status = '".$this->db->escape($status)."', fk_user_modif = ".((int) $userId);
@@ -128,6 +136,70 @@ class BankSyncMatchManager
         $sql .= ' WHERE rowid = '.((int) $matchId).' AND entity = '.$this->entity;
         if (!$this->db->query($sql)) throw new RuntimeException($this->db->lasterror());
         $this->syncTransactionStatus($actualTransactionId);
+    }
+
+    /** Approves both sides of a returned payment, or neither. */
+    public function confirmReturnedPayment($transactionId, $otherId, $confidence, $method, $userId)
+    {
+        $this->db->begin();
+        try {
+            $sides = array();
+            $sql = 'SELECT rowid, amount, currency, status FROM '.$this->db->prefix().'banksync_transaction';
+            $sql .= ' WHERE entity = '.$this->entity.' AND rowid IN ('.((int) $transactionId).', '.((int) $otherId).') ORDER BY rowid FOR UPDATE';
+            $resql = $this->db->query($sql);
+            if (!$resql) throw new RuntimeException($this->db->lasterror());
+            while ($obj = $this->db->fetch_object($resql)) $sides[(int) $obj->rowid] = $obj;
+            $this->db->free($resql);
+            if (count($sides) !== 2) throw new RuntimeException('BankSyncReturnedOtherTaken');
+            list($a, $b) = array_values($sides);
+            if (abs((float) $a->amount + (float) $b->amount) > 0.00001 || (string) $a->currency !== (string) $b->currency) throw new RuntimeException('BankSyncReturnedOtherTaken');
+            foreach (array((int) $transactionId => (int) $otherId, (int) $otherId => (int) $transactionId) as $id => $target) {
+                $settled = false;
+                foreach ($this->getForTransaction($id) as $match) {
+                    if (!in_array((string) $match->status, array('confirmed', 'posted'), true)) continue;
+                    if ((string) $match->target_type !== self::TARGET_RETURNED_PAYMENT || (int) $match->target_id !== $target) throw new RuntimeException('BankSyncReturnedOtherTaken');
+                    $settled = true;
+                }
+                // A side that is posted already, or approved before, stays as it is.
+                if ($settled) continue;
+                if (in_array((string) $sides[$id]->status, array('ignored', 'posted'), true)) throw new RuntimeException('BankSyncReturnedOtherTaken');
+                $this->upsert($id, self::TARGET_RETURNED_PAYMENT, $target, number_format(abs((float) $sides[$id]->amount), 8, '.', ''), $confidence, $method, 'confirmed', $userId);
+            }
+            $this->db->commit();
+        } catch (Throwable $e) {
+            $this->db->rollback();
+            throw $e;
+        }
+    }
+
+    private function rejectReturnedPayment($transactionId, $otherId, $userId)
+    {
+        $pairs = 'entity = '.$this->entity." AND target_type = '".self::TARGET_RETURNED_PAYMENT."'";
+        $pairs .= ' AND ((fk_transaction = '.((int) $transactionId).' AND target_id = '.((int) $otherId).') OR (fk_transaction = '.((int) $otherId).' AND target_id = '.((int) $transactionId).'))';
+        $this->db->begin();
+        try {
+            $resql = $this->db->query('SELECT rowid FROM '.$this->db->prefix().'banksync_match WHERE '.$pairs." AND status = 'posted'");
+            if (!$resql) throw new RuntimeException($this->db->lasterror());
+            $posted = $this->db->num_rows($resql) > 0;
+            $this->db->free($resql);
+            if ($posted) throw new RuntimeException('BankSyncReturnedOtherPosted');
+            if (!$this->db->query('UPDATE '.$this->db->prefix()."banksync_match SET status = 'rejected', fk_user_modif = ".((int) $userId).' WHERE '.$pairs)) throw new RuntimeException($this->db->lasterror());
+            $this->syncTransactionStatus($transactionId);
+            $this->syncTransactionStatus($otherId);
+            $this->db->commit();
+        } catch (Throwable $e) {
+            $this->db->rollback();
+            throw $e;
+        }
+    }
+
+    /** @return int The other side of an approved returned payment, 0 without one */
+    public function returnedCounterpart($transactionId)
+    {
+        foreach ($this->getForTransaction($transactionId) as $match) {
+            if ((string) $match->target_type === self::TARGET_RETURNED_PAYMENT && in_array((string) $match->status, array('confirmed', 'posted'), true)) return (int) $match->target_id;
+        }
+        return 0;
     }
 
     /**
