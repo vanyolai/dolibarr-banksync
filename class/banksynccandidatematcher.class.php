@@ -29,6 +29,8 @@ class BankSyncCandidateMatcher
     private $scannedIds = array();
     /** @var int */
     private $unscanned = 0;
+    /** @var int[] Other sides that a search approved together with a transaction */
+    private $paired = array();
     /** @var BankSyncTaxAccountManager */
     private $taxAccountManager;
     /** @var BankSyncVatAccountManager */
@@ -38,6 +40,8 @@ class BankSyncCandidateMatcher
 
     /** Days between the two statements of one transfer between own accounts. */
     const TRANSFER_DAYS = 3;
+    /** Days between money sent by mistake and its return. */
+    const RETURN_DAYS = 60;
     /** Transactions one candidate search works through. */
     const SCAN_LIMIT = 1000;
 
@@ -117,6 +121,8 @@ class BankSyncCandidateMatcher
 
         if (in_array($eventType, array('transfer', 'internal_transfer', 'other'), true)) $candidates = array_merge($candidates, $this->findInternalTransfers($transaction));
 
+        if (in_array($eventType, array('transfer', 'refund', 'other'), true)) $candidates = array_merge($candidates, $this->findReturnedPayments($transaction));
+
         // Targets other payments already use stay visible with that payment, also when nothing is left of them.
         foreach ($candidates as &$candidate) {
             $blocker = $this->findConfirmedElsewhere($candidate);
@@ -174,6 +180,18 @@ class BankSyncCandidateMatcher
                 substr($method, 0, 64),
                 (int) $userId
             );
+        }
+
+        // Before the invoices: the text of a returned payment often names the invoice it was mistaken for.
+        if (!$hasConfirmedOrPosted) {
+            foreach ($deduped as $candidate) {
+                $key = (string) $candidate['target_type'].':'.(int) $candidate['target_id'];
+                if (empty($candidate['returned_auto']) || (isset($preservedDecisions[$key]) && $preservedDecisions[$key] === 'rejected')) continue;
+                $this->matchManager->confirmReturnedPayment((int) $transactionId, (int) $candidate['target_id'], 100, 'auto-confirm:returned-payment+both-sides', (int) $userId);
+                $this->paired[] = (int) $candidate['target_id'];
+                $hasConfirmedOrPosted = true;
+                break;
+            }
         }
 
         // Strict invoice auto-confirm stays intentionally narrow.
@@ -487,6 +505,71 @@ class BankSyncCandidateMatcher
         return (int) $obj->nb === 0;
     }
 
+    /**
+     * Money that came by mistake and was sent back, or the other way round: the opposite movement
+     * of the same amount with the same partner.
+     */
+    private function findReturnedPayments($transaction)
+    {
+        $others = $this->oppositePayments($transaction);
+        $rows = array();
+        foreach ($others as $other) {
+            $marker = max(self::returnMarker((string) $transaction->reference), self::returnMarker((string) $other->reference));
+            // Certain only when the text says so and neither side has a second possible pair.
+            $isCertain = $marker === 2 && count($others) === 1 && count($this->oppositePayments($other)) === 1;
+            $amount = $this->decimalString(abs((float) $transaction->amount));
+            $rows[] = array(
+                'target_type' => BankSyncMatchManager::TARGET_RETURNED_PAYMENT,
+                'target_id' => (int) $other->rowid,
+                'ref' => '#'.(int) $other->rowid,
+                'label' => trim((string) $other->counterparty_name.' — '.(string) $other->reference, ' —'),
+                'date' => (string) $other->booking_date,
+                'remaining_amount' => $amount,
+                'allocated_amount' => $amount,
+                'confidence' => $isCertain ? 100 : ($marker > 0 ? 80 : 55),
+                'reasons' => array(),
+                'reason_codes' => $marker > 0 ? array('returned_opposite', 'returned_text') : array('returned_opposite'),
+                'date_distance' => $this->dayDistance((string) $transaction->booking_date, (string) $other->booking_date),
+                'url' => '/banksync/reconcile.php?id='.(int) $other->rowid,
+                'returned_auto' => $isCertain,
+            );
+        }
+        return $rows;
+    }
+
+    /** @return object[] Movements of the opposite amount with the same partner that nothing else settles */
+    private function oppositePayments($transaction)
+    {
+        global $mysoc;
+        // Money that moves between own accounts is a transfer.
+        $ownName = is_object($mysoc) ? BankSyncNameMatcher::normalizeCompanyName((string) $mysoc->name) : '';
+        if ($ownName !== '' && BankSyncNameMatcher::normalizeCompanyName((string) $transaction->counterparty_name) === $ownName) return array();
+        $sql = 'SELECT t.rowid, t.booking_date, t.amount, t.currency, t.counterparty_name, t.counterparty_account, t.reference FROM '.$this->db->prefix().'banksync_transaction AS t';
+        $sql .= ' WHERE t.entity = '.$this->entity." AND t.currency = '".$this->db->escape((string) $transaction->currency)."'";
+        $sql .= ' AND ABS(t.amount + ('.$this->decimalString($transaction->amount).")) < 0.00001 AND t.status <> 'ignored'";
+        $sql .= " AND COALESCE(t.bank_event_type, '') IN ('transfer', 'refund', 'other')";
+        $sql .= $this->dateFilter('t.booking_date', (string) $transaction->booking_date, self::RETURN_DAYS, self::RETURN_DAYS);
+        $sql .= ' AND NOT EXISTS (SELECT 1 FROM '.$this->db->prefix()."banksync_match AS m WHERE m.fk_transaction = t.rowid AND m.status IN ('confirmed', 'posted')";
+        $sql .= " AND NOT (m.target_type = '".BankSyncMatchManager::TARGET_RETURNED_PAYMENT."' AND m.target_id = ".((int) $transaction->rowid).'))';
+        $resql = $this->db->query($sql.' ORDER BY t.booking_date, t.rowid');
+        if (!$resql) throw new RuntimeException($this->db->lasterror());
+        $found = array();
+        while ($obj = $this->db->fetch_object($resql)) {
+            $sameAccount = trim((string) $transaction->counterparty_account) !== '' && trim((string) $obj->counterparty_account) !== '' && BankSyncAccountNumber::same((string) $transaction->counterparty_account, (string) $obj->counterparty_account);
+            if ($sameAccount || BankSyncNameMatcher::strength((string) $transaction->counterparty_name, (string) $obj->counterparty_name) === 2) $found[] = $obj;
+        }
+        $this->db->free($resql);
+        return $found;
+    }
+
+    /** @return int 2 = the text speaks of a mistake, 1 = of sending money back, which may be a refund for a credit note, 0 = neither */
+    public static function returnMarker($text)
+    {
+        $text = ' '.BankSyncNameMatcher::normalizeText($text);
+        if (preg_match('/ (?:teves|tevedes|mistake|erroneous|wrong)/', $text)) return 2;
+        return preg_match('/ (?:visszautal|visszakuld|return)/', $text) ? 1 : 0;
+    }
+
     /** Open balance less what other payments already took; a fully taken target is scored by its whole balance. */
     private function unreservedAmount($targetType, $targetId, $remaining)
     {
@@ -531,6 +614,13 @@ class BankSyncCandidateMatcher
         return (bool) array_intersect(array_merge(self::PARTNER_PROOFS, array('account')), $codes);
     }
 
+    /** The payee is a configured tax account, or named like the tax authority. */
+    public function looksLikeTax($transaction)
+    {
+        if ($this->mappedTarget($transaction)) return true;
+        return $this->hasAnyToken(BankSyncNameMatcher::normalizeText((string) $transaction->counterparty_name), array('nav', 'ado', 'adoja', 'jarulek', 'szocho', 'szja', 'afa', 'tao', 'hipa', 'iparuzesi', 'onkormanyzat', 'onkormanyzata'));
+    }
+
     /**
      * Business domain configured for the destination account of an outgoing transfer.
      *
@@ -548,12 +638,12 @@ class BankSyncCandidateMatcher
         return null;
     }
 
-    /** @return int Number of transactions scanned */
     /**
      * Looks for candidates of the open transactions, the newest first.
      *
      * @param string $join  Further joins on t, for the condition
      * @param string $where Further condition, from trusted code
+     * @return int Number of transactions scanned
      */
     public function refreshOpenTransactions($userId, $limit = self::SCAN_LIMIT, $join = '', $where = '')
     {
@@ -578,7 +668,7 @@ class BankSyncCandidateMatcher
         $this->unscanned = max(0, count($ids) - max(1, (int) $limit));
         $ids = array_slice($ids, 0, max(1, (int) $limit));
         foreach ($ids as $id) $this->refreshSuggestions($id, $userId);
-        $this->scannedIds = $ids;
+        $this->scannedIds = array_values(array_unique(array_merge($ids, $this->paired)));
         return count($ids);
     }
 

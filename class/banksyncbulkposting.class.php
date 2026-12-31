@@ -50,6 +50,7 @@ class BankSyncBulkPosting
             case BankSyncMatchManager::TARGET_SUPPLIER_INVOICE: return $user->hasRight('fournisseur', 'facture', 'creer') || $user->hasRight('supplier_invoice', 'creer');
             case BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION:
             case BankSyncMatchManager::TARGET_VAT: return (bool) $user->hasRight('tax', 'charges', 'creer');
+            case BankSyncMatchManager::TARGET_RETURNED_PAYMENT:
             case BankSyncMatchManager::TARGET_BANK_FEE: return (bool) $user->hasRight('banque', 'modifier');
             case BankSyncMatchManager::TARGET_INTERNAL_TRANSFER: return (bool) $user->hasRight('banque', 'transfer');
             default: return false;

@@ -15,6 +15,7 @@ require_once __DIR__.'/class/banksyncschema.class.php';
 require_once __DIR__.'/class/banksyncmatchmanager.class.php';
 require_once __DIR__.'/class/banksynccandidatematcher.class.php';
 require_once __DIR__.'/class/banksyncbulkposting.class.php';
+require_once __DIR__.'/class/banksynctaxcreator.class.php';
 require_once __DIR__.'/class/banksyncmanualsearch.class.php';
 require_once __DIR__.'/class/banksynctransactionignorer.class.php';
 require_once __DIR__.'/class/banksynctransactioncard.class.php';
@@ -67,7 +68,9 @@ function banksyncPostApproved($db, $entity, $transactionId, $user, $langs)
     if (GETPOST('token', 'alpha') !== currentToken()) return false;
     $row = (new BankSyncCandidateMatcher($db, $entity))->fetchTransaction($transactionId);
     if (!$row || (string) $row->status !== 'matched') return false;
-    $result = (new BankSyncBulkPosting($db, $entity))->post(array($transactionId), $user);
+    // The two sides of a returned payment were approved together.
+    $ids = array_filter(array($transactionId, (new BankSyncMatchManager($db, $entity))->returnedCounterpart($transactionId)));
+    $result = (new BankSyncBulkPosting($db, $entity))->post($ids, $user);
     banksyncPostingResultMessages($langs, $result);
     return !empty($result['posted']);
 }
@@ -235,6 +238,7 @@ if ($isIgnored) {
     print dolGetButtonAction('', $langs->trans('BankSyncRestoreTransaction'), 'default', $pageUrl.'&action=restore&token='.newToken(), '', $canEdit);
 } else {
     if ($canEdit && !$isFee && (string) $transaction->status !== 'posted') print dolGetButtonAction('', $langs->trans('BankSyncRefreshCandidates'), 'default', $pageUrl.'&action=refresh&token='.newToken());
+    if (BankSyncTaxCreator::canCreate($user) && !$isFee && $matcher->looksLikeTax($transaction) && BankSyncTaxCreator::whyNot($transaction) === '') print dolGetButtonAction('', $langs->trans('BankSyncTaxCreate'), 'default', dol_buildpath('/banksync/taxcreate.php', 1).'?mainmenu=bank&leftmenu=banksync_transactions&id='.$transactionId.($returnState !== '' ? '&return_state='.urlencode($returnState) : ''));
     if ($card->hasPosting()) print dolGetButtonAction('', $langs->trans('BankSyncOpenPostingPreview'), 'default', dol_buildpath('/banksync/posting.php', 1).'?mainmenu=bank&leftmenu=banksync_transactions&id='.$transactionId.($returnState !== '' ? '&return_state='.urlencode($returnState) : ''));
     if ($canIgnore) print dolGetButtonAction('', $langs->trans('BankSyncIgnoreTransaction'), 'default', $pageUrl.'&action=ask_ignore&token='.newToken());
 }

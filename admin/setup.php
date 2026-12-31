@@ -30,6 +30,7 @@ $accountSettings = array(
     'BANKSYNC_BANK_FEE_ACCOUNTANCY_CODE' => 'BankSyncBankFeeAccountancyCode',
     'BANKSYNC_ROUNDING_LOSS_ACCOUNTANCY_CODE' => 'BankSyncRoundingLossAccountancyCode',
     'BANKSYNC_ROUNDING_GAIN_ACCOUNTANCY_CODE' => 'BankSyncRoundingGainAccountancyCode',
+    'BANKSYNC_RETURNED_ACCOUNTANCY_CODE' => 'BankSyncReturnedAccountancyCode',
 );
 
 $action = GETPOST('action', 'aZ09');
