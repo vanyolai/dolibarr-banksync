@@ -103,6 +103,13 @@ class BankSyncTransactionCard extends CommonObject
         return price($amount, 0, $langs, 1, -1, -1, (string) $currency);
     }
 
+    /** Second line of an amount: the open amount of the invoice in its own currency. */
+    public static function foreignAmount(array $row)
+    {
+        if (empty($row['exchange'])) return '';
+        return '<br><span class="opacitymedium">'.self::money($row['invoice_open'], (string) $row['invoice_currency']).'</span>';
+    }
+
     /** Dolibarr's own link of the document, and the supplier's number, which is the one people look for. */
     public static function targetLink($db, $type, $id, $ref, $url)
     {

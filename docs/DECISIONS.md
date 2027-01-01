@@ -138,6 +138,20 @@ Notes:
 - Native posting must preserve bank-account accuracy.
 - For contributions and VAT no such rule exists. A tolerated difference may be shown as `matched` there, but it blocks native posting.
 
+## Invoices in a foreign currency
+
+- Dolibarr closes an invoice by its amount in the company currency, which the NAV import takes from NAV. The bank amount depends on the rate of another day, so the two rarely agree. `BankSyncInvoiceCurrency` translates between them.
+- An allocation stays in the currency of the bank account and adds up to the bank amount. `llx_banksync_match.settled_amount` holds what it settles of the invoice in the company currency; it is empty for invoices in the company currency. Open balances count the settled amount.
+- **Paid from an account in HUF:** the invoice is paid at its own rate, and the difference becomes a `PaymentVarious` with its own bank line, like a rounding difference. The accounts are settings (`BANKSYNC_EXCHANGE_LOSS_ACCOUNTANCY_CODE`, `BANKSYNC_EXCHANGE_GAIN_ACCOUNTANCY_CODE`); the accountant has to name them, and without them such a transaction is not posted.
+  - A payment within 5% of the book value counts as the whole invoice, any other as a part payment. The review page shows this as a box that the user can change. A difference above 5% is posted only from the preview, never from the list or on approval.
+  - Wise tells the original amount, and the import writes it at the end of the reference. When it equals the open amount of the invoice in its own currency, it counts as an exact amount, so the auto-confirm rules apply. It also tells how much a part payment settles, as when Wise took one payment from a EUR and a HUF balance. In the text of other banks the pattern is not read.
+  - BinX does not tell it. An invoice within 5% is then a suggestion, and is never confirmed automatically.
+  - The Wise API includes the fee in the amount of a card payment, so there the fee becomes part of the exchange difference.
+- **Paid from an account in the currency of the invoice:** the amounts are compared and posted in that currency. Dolibarr adds the HUF value of the bank line at the rate of the invoice, so no exchange difference arises at the payment; revaluing the account is left to the accountant. The Multicurrency module must be on, and totals need two decimals (`MAIN_MAX_DECIMALS_TOT`), because Dolibarr rounds the payment to that setting.
+- An account in a foreign currency cannot pay an invoice in another currency, HUF included.
+- Fees, transfers and returned payments of such an account are not posted yet: `PaymentVarious` has no amount in the company currency, and the journal would take the foreign amount for HUF.
+- Invoices of one partner in several currencies become one native payment for each currency, because Dolibarr does not mix them.
+
 ## Posting policy
 
 - The setup decides when a fully reconciled transaction is posted (`BANKSYNC_POSTING_MODE`):
@@ -161,7 +175,7 @@ Notes:
 - Posting is idempotent. `llx_banksync_posting` has a unique `(entity, fk_transaction)` boundary and stores the resulting native object type/id plus native bank-line id. A transaction cannot be posted twice.
 - BankSync does not delete native payments. When the user has deleted all native objects of a posting in Dolibarr, the transaction is reopened (`reversed`) with its matches confirmed, and can be posted again. The history stays in the posting row. While any of the objects is left, the transaction stays posted.
 - Native core writes and the BankSync posting audit/status updates are wrapped in one outer DoliDB transaction; Dolibarr's nested transaction depth keeps domain-object transactions inside that atomic boundary.
-- The first posting milestone supports company-currency transactions only. Foreign-currency posting remains blocked until an explicit exchange-rate workflow is implemented.
+- From an account in a foreign currency only invoice payments are posted, see above.
 - Invoice posting supports one native target type per bank transaction. Mixed target types are blocked until a deliberate native workflow exists.
 - Invoices of several partners in one bank transaction become one native payment with its own bank line per partner, because Dolibarr's bank journal finds the partner account only for a bank line with a single partner. The bank lines together give the bank amount.
 - An invoice and its credit note are posted as one native payment with a negative line for the credit note, as Dolibarr's own payment screen does. Dolibarr then closes both documents.

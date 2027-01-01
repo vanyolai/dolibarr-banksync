@@ -43,8 +43,8 @@ class BankSyncBulkPosting
     public static function canPost($user, array $preview)
     {
         if (!$user->hasRight('banksync', 'post')) return false;
-        // The rounding difference becomes a various payment of the bank module.
-        if (!empty($preview['rounding_adjustment']) && !$user->hasRight('banque', 'modifier')) return false;
+        // Rounding and exchange differences become various payments of the bank module.
+        if ((!empty($preview['rounding_adjustment']) || !empty($preview['exchange_adjustment'])) && !$user->hasRight('banque', 'modifier')) return false;
         switch ((string) $preview['kind']) {
             case BankSyncMatchManager::TARGET_CUSTOMER_INVOICE: return (bool) $user->hasRight('facture', 'paiement');
             case BankSyncMatchManager::TARGET_SUPPLIER_INVOICE: return $user->hasRight('fournisseur', 'facture', 'creer') || $user->hasRight('supplier_invoice', 'creer');
@@ -115,6 +115,7 @@ class BankSyncBulkPosting
             elseif (!self::canPost($user, $preview)) $reason = 'BankSyncPostingNoPermission';
             // Only the preview page shows the two bank lines, so the decision belongs there.
             elseif (!empty($preview['possible_duplicate'])) $reason = 'BankSyncPostingPossibleDuplicate';
+            elseif (!empty($preview['exchange_unusual'])) $reason = 'BankSyncPostingExchangeUnusual';
             else $reason = '';
         } catch (Throwable $e) {
             $reason = $e->getMessage() !== '' ? $e->getMessage() : 'BankSyncPostingBlocked';

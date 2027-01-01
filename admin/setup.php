@@ -30,6 +30,8 @@ $accountSettings = array(
     'BANKSYNC_BANK_FEE_ACCOUNTANCY_CODE' => 'BankSyncBankFeeAccountancyCode',
     'BANKSYNC_ROUNDING_LOSS_ACCOUNTANCY_CODE' => 'BankSyncRoundingLossAccountancyCode',
     'BANKSYNC_ROUNDING_GAIN_ACCOUNTANCY_CODE' => 'BankSyncRoundingGainAccountancyCode',
+    'BANKSYNC_EXCHANGE_LOSS_ACCOUNTANCY_CODE' => 'BankSyncExchangeLossAccountancyCode',
+    'BANKSYNC_EXCHANGE_GAIN_ACCOUNTANCY_CODE' => 'BankSyncExchangeGainAccountancyCode',
     'BANKSYNC_RETURNED_ACCOUNTANCY_CODE' => 'BankSyncReturnedAccountancyCode',
 );
 

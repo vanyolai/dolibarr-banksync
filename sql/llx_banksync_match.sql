@@ -7,6 +7,7 @@ CREATE TABLE llx_banksync_match(
     target_type VARCHAR(64) NOT NULL,
     target_id INTEGER NOT NULL,
     allocated_amount DECIMAL(24,8) NOT NULL,
+    settled_amount DECIMAL(24,8),
     confidence INTEGER DEFAULT 0 NOT NULL,
     match_method VARCHAR(64),
     status VARCHAR(32) DEFAULT 'suggested' NOT NULL,

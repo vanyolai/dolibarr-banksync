@@ -11,7 +11,7 @@ consumer prefix:  htdocs/custom/banksync
 subtree mode:     squashed
 ```
 
-Current production/integration version: **0.6.26**.
+Current production/integration version: **0.6.27**.
 
 ## Architectural model
 
@@ -56,7 +56,7 @@ Implemented:
 - dedicated posting permission.
 
 Important current restrictions intentionally block unsafe posting:
-- foreign currency without explicit rate workflow;
+- fees, transfers and other non-invoice transactions of an account in a foreign currency;
 - refund of a credit note (money in the opposite direction);
 - mixed target types;
 - tolerated rounding difference of contributions and VAT, and of invoices while its accounts are not set;

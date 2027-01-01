@@ -73,6 +73,8 @@ class BankSyncPostingService
             'errors' => array(),
             'rounding_difference' => 0.0,
             'rounding_adjustment' => null,
+            'exchange_adjustment' => null,
+            'exchange_unusual' => false,
             'bank_fee_accountancy_code' => '',
             'existing_posting' => null,
             'transfer_existing_line' => null,
@@ -105,11 +107,11 @@ class BankSyncPostingService
             }
         }
 
-        if (!$existingIsPosted && strtoupper($preview['currency']) !== strtoupper((string) $conf->currency)) {
-            $preview['errors'][] = 'BankSyncPostingForeignCurrencyNotSupportedYet';
-        }
+        $isForeignAccount = strtoupper($preview['currency']) !== strtoupper((string) $conf->currency);
+        $foreignUnsupported = !$existingIsPosted && $isForeignAccount;
 
         if ((string) $transaction->bank_event_type === 'bank_fee') {
+            if ($foreignUnsupported) $preview['errors'][] = 'BankSyncPostingForeignCurrencyNotSupportedYet';
             $preview['kind'] = BankSyncMatchManager::TARGET_BANK_FEE;
             $preview['payment_code'] = $this->inferBankFeePaymentCode($transaction);
             $preview['payment_mode_id'] = (int) dol_getIdFromCode($this->db, $preview['payment_code'], 'c_paiement', 'code', 'id', 1);
@@ -160,6 +162,8 @@ class BankSyncPostingService
         }
 
         $targetType = (string) $settlements[0]->target_type;
+        // Only the payment of an invoice carries its amount in the company currency to the bank line.
+        if ($foreignUnsupported && !in_array($targetType, array(BankSyncMatchManager::TARGET_CUSTOMER_INVOICE, BankSyncMatchManager::TARGET_SUPPLIER_INVOICE), true)) $preview['errors'][] = 'BankSyncPostingForeignCurrencyNotSupportedYet';
         if (!$existingIsPosted && abs((float) $summary['rounding_difference']) > 0.00001
             && !in_array($targetType, array(BankSyncMatchManager::TARGET_CUSTOMER_INVOICE, BankSyncMatchManager::TARGET_SUPPLIER_INVOICE), true)) {
             $preview['errors'][] = 'BankSyncPostingRoundingPolicyRequired';
@@ -196,6 +200,7 @@ class BankSyncPostingService
         }
 
         $thirdpartyTotals = array();
+        $exchangeDifference = 0.0;
         foreach ($settlements as $match) {
             if ((string) $match->target_type !== $targetType) {
                 $preview['errors'][] = 'BankSyncPostingMixedTargetTypes';
@@ -210,6 +215,8 @@ class BankSyncPostingService
             }
 
             $invoiceThirdpartyId = 0;
+            $view = null;
+            $settled = null;
             if ($targetType === BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION) {
                 $charge = new ChargeSociales($this->db);
                 if ($charge->fetch((int) $match->target_id) <= 0) {
@@ -271,15 +278,44 @@ class BankSyncPostingService
                 $label = !empty($invoice->thirdparty->name) ? (string) $invoice->thirdparty->name : '';
             }
 
+            $amountCurrency = '';
             if ($isInvoice) {
-                if (!isset($thirdpartyTotals[$invoiceThirdpartyId])) $thirdpartyTotals[$invoiceThirdpartyId] = 0.0;
-                $thirdpartyTotals[$invoiceThirdpartyId] += $allocated;
+                $money = BankSyncInvoiceCurrency::load($this->db, $this->entity, $targetType, (int) $match->target_id);
+                $view = $money ? BankSyncInvoiceCurrency::view($preview['currency'], (string) $conf->currency, $money, $remaining) : null;
+                if ($view === null) {
+                    $preview['errors'][] = 'BankSyncPostingInvoiceOtherCurrency';
+                    continue;
+                }
+                if ($view['mode'] !== BankSyncInvoiceCurrency::MODE_SAME) {
+                    $settled = $match->settled_amount !== null ? (float) $match->settled_amount : $this->matchManager->settlementFor((int) $transaction->rowid, $targetType, (int) $match->target_id, $allocated);
+                }
+                if ($view['mode'] === BankSyncInvoiceCurrency::MODE_FOREIGN) {
+                    $remaining = (float) $view['open'];
+                    $amountCurrency = (string) $view['currency'];
+                    // Without the module Dolibarr would take the foreign amount for the company currency.
+                    if (!$existingIsPosted && !isModEnabled('multicurrency')) $preview['errors'][] = 'BankSyncPostingMulticurrencyRequired';
+                    // Dolibarr rounds both amounts of a payment to this many decimals.
+                    if (!$existingIsPosted && abs($allocated - round($allocated, getDolGlobalInt('MAIN_MAX_DECIMALS_TOT', 2))) > 0.00001) $preview['errors'][] = 'BankSyncPostingDecimalsRequired';
+                }
+            }
+            $isExchange = $view !== null && $view['mode'] === BankSyncInvoiceCurrency::MODE_EXCHANGE;
+            // What the native payment records, in the currency of the bank account.
+            $paymentAmount = $isExchange ? (float) $settled : $allocated;
+            if ($isExchange) {
+                $exchangeDifference += $allocated - $paymentAmount;
+                if (!BankSyncInvoiceCurrency::isNear($allocated, $paymentAmount)) $preview['exchange_unusual'] = true;
             }
 
-            if (!$existingIsPosted && !BankSyncMatchManager::allocationFits($allocated, $remaining)) $preview['errors'][] = 'BankSyncPostingAllocationExceedsCurrentRemaining';
+            $partnerKey = $invoiceThirdpartyId.'|'.($view !== null ? (string) $view['currency'] : '');
+            if ($isInvoice) {
+                if (!isset($thirdpartyTotals[$partnerKey])) $thirdpartyTotals[$partnerKey] = 0.0;
+                $thirdpartyTotals[$partnerKey] += $paymentAmount;
+            }
 
-            $remainingBefore = $existingIsPosted ? $remaining + $allocated : $remaining;
-            $remainingAfter = $existingIsPosted ? $remaining : $remaining - $allocated;
+            if (!$existingIsPosted && !BankSyncMatchManager::allocationFits($paymentAmount, $remaining, $amountCurrency)) $preview['errors'][] = 'BankSyncPostingAllocationExceedsCurrentRemaining';
+
+            $remainingBefore = $existingIsPosted ? $remaining + $paymentAmount : $remaining;
+            $remainingAfter = $existingIsPosted ? $remaining : $remaining - $paymentAmount;
             $preview['rows'][] = array(
                 'target_type' => $targetType,
                 'target_id' => (int) $match->target_id,
@@ -289,11 +325,14 @@ class BankSyncPostingService
                 'thirdparty' => $label,
                 'thirdparty_id' => $invoiceThirdpartyId,
                 'allocated_amount' => $allocated,
+                'payment_amount' => $paymentAmount,
+                'payment_key' => $partnerKey,
                 'remaining_before' => $remainingBefore,
                 'remaining_after' => $remainingAfter,
                 'url' => $url,
-            );
-            if (!$existingIsPosted && BankSyncMatchManager::isUnpayableFraction($remainingAfter)) $preview['warnings'][] = 'BankSyncPostingFractionSettled';
+                'amount_currency' => $amountCurrency,
+            ) + ($view !== null ? BankSyncInvoiceCurrency::fields($view) : array());
+            if (!$existingIsPosted && BankSyncMatchManager::isUnpayableFraction($remainingAfter, $amountCurrency)) $preview['warnings'][] = 'BankSyncPostingFractionSettled';
         }
 
         if (!$existingIsPosted && $targetType === BankSyncMatchManager::TARGET_CUSTOMER_INVOICE && (float) $transaction->amount < 0) $preview['errors'][] = 'BankSyncPostingUnexpectedDirection';
@@ -305,13 +344,15 @@ class BankSyncPostingService
         if ($targetType === BankSyncMatchManager::TARGET_SALARY && count($preview['rows']) > 1) $preview['warnings'][] = 'BankSyncPostingSalarySplitBankLines';
 
         if (count($thirdpartyTotals) > 1) {
-            $preview['warnings'][] = 'BankSyncPostingPartnerSplitBankLines';
+            $preview['warnings'][] = count(array_unique(array_column($preview['rows'], 'thirdparty_id'))) > 1 ? 'BankSyncPostingPartnerSplitBankLines' : 'BankSyncPostingCurrencySplitBankLines';
             // A payment cannot be negative, so a credit note needs a larger invoice of its own partner.
             if (!$existingIsPosted && min($thirdpartyTotals) <= 0.00001) $preview['errors'][] = 'BankSyncPostingPartnerTotalNotPositive';
         }
 
         if (!$existingIsPosted && in_array($targetType, array(BankSyncMatchManager::TARGET_CUSTOMER_INVOICE, BankSyncMatchManager::TARGET_SUPPLIER_INVOICE), true)) {
-            $preview = $this->planRounding($transaction, $preview);
+            $preview = $isForeignAccount ? $preview : $this->planRounding($transaction, $preview);
+            if ($isForeignAccount && abs((float) $preview['rounding_difference']) > 0.00001) $preview['errors'][] = 'BankSyncPostingForeignRounding';
+            $preview = $this->planExchange($transaction, $preview, $exchangeDifference);
         }
         $preview = $this->flagDuplicate($transaction, $preview, $existingIsPosted);
 
@@ -385,10 +426,34 @@ class BankSyncPostingService
         }
         if ($shortRow !== null) {
             $preview['rows'][$shortRow]['allocated_amount'] -= $difference;
+            $preview['rows'][$shortRow]['payment_amount'] -= $difference;
             $preview['rows'][$shortRow]['remaining_after'] = 0.0;
             $preview['rounding_difference'] = $difference;
         }
         $preview['rounding_adjustment'] = array('amount' => abs($difference), 'difference' => $difference, 'is_loss' => $isLoss, 'accountancy_code' => $code);
+        return $preview;
+    }
+
+    /**
+     * The bank converted at another rate than the one of the invoice. The invoice is paid at its own
+     * rate, and the difference becomes a separate various payment, like a rounding difference.
+     *
+     * @return array<string,mixed>
+     */
+    private function planExchange($transaction, array $preview, $difference)
+    {
+        if (abs($difference) <= 0.00001) return $preview;
+        // Allocations are positive, so for an outgoing payment more than the book value is a loss.
+        $isLoss = (float) $transaction->amount > 0 ? $difference < 0 : $difference > 0;
+        $code = trim(getDolGlobalString($isLoss ? 'BANKSYNC_EXCHANGE_LOSS_ACCOUNTANCY_CODE' : 'BANKSYNC_EXCHANGE_GAIN_ACCOUNTANCY_CODE'));
+        if ($code === '') {
+            $preview['errors'][] = 'BankSyncPostingExchangeAccountRequired';
+        } elseif (isModEnabled('accounting')) {
+            $accountingAccount = new AccountingAccount($this->db);
+            if ($accountingAccount->fetch(0, $code, 1) <= 0 || empty($accountingAccount->active)) $preview['errors'][] = 'BankSyncPostingExchangeAccountInvalid';
+        }
+        if ($preview['exchange_unusual']) $preview['warnings'][] = 'BankSyncPostingExchangeUnusual';
+        $preview['exchange_adjustment'] = array('amount' => abs($difference), 'difference' => $difference, 'is_loss' => $isLoss, 'accountancy_code' => $code);
         return $preview;
     }
 
@@ -425,7 +490,7 @@ class BankSyncPostingService
             }
 
             $this->settleFractions($preview, $user);
-            if (!empty($preview['rounding_adjustment'])) $native['items'] = $this->postRounding($transaction, $preview, $native, $user);
+            if (!empty($preview['rounding_adjustment']) || !empty($preview['exchange_adjustment'])) $native['items'] = $this->postDifferences($transaction, $preview, $native, $user);
 
             if (!empty($native['items']) && is_array($native['items'])) {
                 foreach ($native['items'] as $item) {
@@ -462,57 +527,71 @@ class BankSyncPostingService
         }
     }
 
-    /** @return array<int,array<string,mixed>> Posting items: the invoice payments and the rounding difference */
-    private function postRounding($transaction, array $preview, array $native, $user)
+    /** @return array<int,array<string,mixed>> Posting items: the invoice payments, the rounding and the exchange difference */
+    private function postDifferences($transaction, array $preview, array $native, $user)
     {
         global $langs;
         $langs->load('banksync@banksync');
-        $rounding = $preview['rounding_adjustment'];
-        $label = $langs->transnoentitiesnoconv('BankSyncRoundingDifference').' '.implode(', ', array_column($preview['rows'], 'ref'));
-        $payment = $this->createVariousPayment($transaction, $preview, $user, $rounding['amount'], $rounding['is_loss'] ? 0 : 1, dol_trunc($label, 250), $rounding['accountancy_code']);
+        $differences = array();
+        foreach (array('rounding_adjustment' => 'BankSyncRoundingDifference', 'exchange_adjustment' => 'BankSyncExchangeDifference') as $key => $labelKey) {
+            if (empty($preview[$key])) continue;
+            $plan = $preview[$key];
+            $label = $langs->transnoentitiesnoconv($labelKey).' '.implode(', ', array_column($preview['rows'], 'ref'));
+            $payment = $this->createVariousPayment($transaction, $preview, $user, $plan['amount'], $plan['is_loss'] ? 0 : 1, dol_trunc($label, 250), $plan['accountancy_code']);
+            $differences[] = array('native_object_type' => 'payment_various', 'native_object_id' => (int) $payment->id, 'bank_line_id' => (int) $payment->fk_bank, 'amount' => (float) $plan['difference']);
+        }
 
         // Keep the match in step with the payment, which covers the whole invoice.
         $paid = 0.0;
         foreach ($preview['rows'] as $row) {
-            $paid += (float) $row['allocated_amount'];
+            $paid += (float) $row['payment_amount'];
+            // An exchange difference leaves the match as it is: the bank amount stays allocated.
+            if (!empty($row['exchange'])) continue;
             $this->matchManager->setStatus((int) $row['match_id'], 'confirmed', (int) $user->id, (int) $transaction->rowid, number_format((float) $row['allocated_amount'], 8, '.', ''));
         }
         $items = !empty($native['items']) ? $native['items']
             : array(array('native_object_type' => $native['native_object_type'], 'native_object_id' => $native['native_object_id'], 'bank_line_id' => $native['bank_line_id'], 'amount' => $paid));
-        $items[] = array('native_object_type' => 'payment_various', 'native_object_id' => (int) $payment->id, 'bank_line_id' => (int) $payment->fk_bank, 'amount' => (float) $rounding['difference']);
-        return $items;
+        return array_merge($items, $differences);
     }
 
     /** Dolibarr closes a document only at a difference of exactly zero, so close it when just a fraction of a forint is left. */
     private function settleFractions(array $preview, $user)
     {
         foreach ($preview['rows'] as $row) {
-            if ($row['remaining_after'] === null || !BankSyncMatchManager::isUnpayableFraction($row['remaining_after'])) continue;
+            if ($row['remaining_after'] === null) continue;
             $type = (string) $row['target_type'];
+            $currency = isset($row['amount_currency']) ? (string) $row['amount_currency'] : '';
+            if ($currency !== '') {
+                // Fully paid in its own currency, but the conversion may leave a forint open.
+                if (abs((float) $row['remaining_after']) > 0.005) continue;
+            } elseif (!BankSyncMatchManager::isUnpayableFraction($row['remaining_after'])) continue;
             if ($type === BankSyncMatchManager::TARGET_CUSTOMER_INVOICE) $target = new Facture($this->db);
             elseif ($type === BankSyncMatchManager::TARGET_SUPPLIER_INVOICE) $target = new FactureFournisseur($this->db);
             elseif ($type === BankSyncMatchManager::TARGET_SOCIAL_CONTRIBUTION) $target = new ChargeSociales($this->db);
             elseif ($type === BankSyncMatchManager::TARGET_VAT) $target = new Tva($this->db);
             elseif ($type === BankSyncMatchManager::TARGET_SALARY) $target = new Salary($this->db);
             else continue;
-            if ($target->fetch((int) $row['target_id']) <= 0 || $target->setPaid($user) < 0) throw new RuntimeException('BankSyncPostingFractionSettleFailed');
+            if ($target->fetch((int) $row['target_id']) <= 0) throw new RuntimeException('BankSyncPostingFractionSettleFailed');
+            if ($currency !== '' && !empty($target->paye)) continue;
+            if ($target->setPaid($user) < 0) throw new RuntimeException('BankSyncPostingFractionSettleFailed');
         }
     }
 
     /**
      * One native payment with its own bank line for each partner. Dolibarr's bank journal knows
-     * the partner of a bank line only when there is a single one.
+     * the partner of a bank line only when there is a single one. A payment holds invoices of one
+     * currency only, so a partner with several currencies gets one for each.
      *
      * @return array<string,mixed>
      */
     private function postInvoicePayments($transaction, $preview, $user)
     {
         $byPartner = array();
-        foreach ($preview['rows'] as $row) $byPartner[(int) $row['thirdparty_id']][] = $row;
+        foreach ($preview['rows'] as $row) $byPartner[(string) $row['payment_key']][] = $row;
         $items = array();
-        foreach ($byPartner as $partnerId => $rows) {
-            $native = $this->postInvoicePayment($transaction, $preview, $rows, $partnerId, $user);
-            $native['amount'] = array_sum(array_column($rows, 'allocated_amount'));
+        foreach ($byPartner as $rows) {
+            $native = $this->postInvoicePayment($transaction, $preview, $rows, (int) $rows[0]['thirdparty_id'], $user);
+            $native['amount'] = array_sum(array_column($rows, 'payment_amount'));
             $items[] = $native;
         }
         if (empty($items)) throw new RuntimeException('BankSyncPostingNoConfirmedMatches');
@@ -526,10 +605,11 @@ class BankSyncPostingService
         $thirdparty = new Societe($this->db);
         if ((int) $partnerId <= 0 || $thirdparty->fetch((int) $partnerId) <= 0) throw new RuntimeException('BankSyncPostingThirdpartyNotFound');
 
-        $amounts = array(); $multicurrencyCode = array(); $multicurrencyTx = array();
+        $amounts = array(); $foreignAmounts = array(); $multicurrencyCode = array(); $multicurrencyTx = array();
         foreach ($rows as $row) {
             $id = (int) $row['target_id'];
-            $amounts[$id] = (float) $row['allocated_amount'];
+            if ((string) $row['amount_currency'] !== '') $foreignAmounts[$id] = (float) $row['payment_amount'];
+            else $amounts[$id] = (float) $row['payment_amount'];
             $invoice = ((string) $preview['kind'] === BankSyncMatchManager::TARGET_CUSTOMER_INVOICE) ? new Facture($this->db) : new FactureFournisseur($this->db);
             if ($invoice->fetch($id) <= 0) throw new RuntimeException('BankSyncPostingInvoiceNotFound');
             $multicurrencyCode[$id] = trim((string) $invoice->multicurrency_code) !== '' ? (string) $invoice->multicurrency_code : (string) $conf->currency;
@@ -543,7 +623,8 @@ class BankSyncPostingService
         }
         $payment->datepaye = $this->sqlDateToTimestamp((string) $preview['booking_date']);
         $payment->amounts = $amounts;
-        $payment->multicurrency_amounts = array();
+        // Dolibarr calculates the other side of the two at the rate of each invoice.
+        $payment->multicurrency_amounts = $foreignAmounts;
         $payment->multicurrency_code = $multicurrencyCode;
         $payment->multicurrency_tx = $multicurrencyTx;
         $payment->paiementcode = (string) $preview['payment_code'];
