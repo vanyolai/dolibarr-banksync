@@ -10,7 +10,7 @@
  */
 class BankSyncSchema
 {
-    const VERSION = '0.6.26';
+    const VERSION = '0.6.27';
 
     /**
      * @param DoliDB $db Database handler
@@ -124,6 +124,8 @@ class BankSyncSchema
         self::ensureColumn($db, $prefix.'banksync_transaction', 'ignore_note', 'VARCHAR(255) NULL');
         self::ensureColumn($db, $prefix.'banksync_transaction', 'date_ignore', 'DATETIME NULL');
         self::ensureColumn($db, $prefix.'banksync_transaction', 'fk_user_ignore', 'INTEGER NULL');
+
+        self::ensureColumn($db, $prefix.'banksync_match', 'settled_amount', 'DECIMAL(24,8) NULL');
 
         self::ensureIndex($db, $prefix.'banksync_account', 'uk_banksync_account_source',
             'UNIQUE KEY uk_banksync_account_source (entity, provider, source_account_key, currency)');

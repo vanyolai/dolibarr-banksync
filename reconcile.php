@@ -39,14 +39,31 @@ function banksyncReconcileUrl($transactionId, $returnState = '')
 }
 
 /** Several payments may share a target, but together they cannot take more than its open balance. */
-function banksyncCheckAllocation(BankSyncManualSearch $search, $targetType, $targetId, $amount, $transactionId)
+function banksyncCheckAllocation(BankSyncManualSearch $search, BankSyncMatchManager $matches, $targetType, $targetId, $amount, $transactionId, $full)
 {
     $target = $search->fetchTarget($targetType, $targetId, $transactionId);
     if (!$target) return;
     $amount = (float) price2num($amount);
     if ($amount * (float) $target['remaining_amount'] < 0) throw new RuntimeException('BankSyncAllocationWrongSign');
     if (abs($search->reservedAmount((int) $targetId)) <= 0.00001) return;
-    if (!BankSyncMatchManager::allocationFits($amount, (float) $target['remaining_amount'])) throw new RuntimeException('BankSyncAllocationTakenElsewhere');
+    $currency = '';
+    if (!empty($target['exchange'])) $amount = (float) $matches->settlementFor($transactionId, $targetType, $targetId, $amount, $full);
+    elseif (!empty($target['invoice_currency'])) $currency = (string) $target['invoice_currency'];
+    if (!BankSyncMatchManager::allocationFits($amount, (float) $target['remaining_amount'], $currency)) throw new RuntimeException('BankSyncAllocationTakenElsewhere');
+}
+
+/** The answer of the box that says an invoice in a foreign currency is settled in full; null when it was not shown. */
+function banksyncFullSettlement()
+{
+    return GETPOSTISSET('settles_full') ? GETPOSTINT('settles_full') > 0 : null;
+}
+
+/** @param array<string,mixed> $candidate A candidate of the matcher or of the manual search */
+function banksyncFullSettlementBox($langs, array $candidate, $allocation)
+{
+    if (empty($candidate['exchange'])) return '';
+    $isFull = in_array('amount_original', isset($candidate['reason_codes']) ? $candidate['reason_codes'] : array(), true) || BankSyncInvoiceCurrency::isNear($allocation, $candidate['remaining_amount']);
+    return '<input type="hidden" name="settles_full" value="0"><label class="nowraponall" title="'.dol_escape_htmltag($langs->trans('BankSyncSettlesFullHelp')).'"><input type="checkbox" name="settles_full" value="1"'.($isFull ? ' checked' : '').'> '.$langs->trans('BankSyncSettlesFull').'</label> ';
 }
 
 function banksyncCompactDecimalInput($value)
@@ -114,9 +131,9 @@ try {
             if ((int) $match->rowid !== GETPOSTINT('match_id')) continue;
             if ($matchManager->isCoveredByOthers($transactionId, (string) $match->target_type, (int) $match->target_id)) throw new RuntimeException('BankSyncAlreadyFullyMatched');
             $requested = GETPOST('allocated_amount', 'alphanohtml');
-            banksyncCheckAllocation($manualSearch, (string) $match->target_type, (int) $match->target_id, $requested !== '' ? $requested : $match->allocated_amount, $transactionId);
+            banksyncCheckAllocation($manualSearch, $matchManager, (string) $match->target_type, (int) $match->target_id, $requested !== '' ? $requested : $match->allocated_amount, $transactionId, banksyncFullSettlement());
         }
-        $matchManager->setStatus(GETPOSTINT('match_id'), 'confirmed', $user->id, $transactionId, GETPOST('allocated_amount', 'alphanohtml'));
+        $matchManager->setStatus(GETPOSTINT('match_id'), 'confirmed', $user->id, $transactionId, GETPOST('allocated_amount', 'alphanohtml'), banksyncFullSettlement());
         if (!banksyncPostApproved($db, $entity, $transactionId, $user, $langs)) setEventMessages($langs->trans('BankSyncMatchConfirmed'), null, 'mesgs');
         header('Location: '.banksyncReconcileUrl($transactionId, $returnState)); exit;
     }
@@ -135,8 +152,8 @@ try {
         $targetId = GETPOSTINT('target_id');
         $allocatedAmount = GETPOST('allocated_amount', 'alphanohtml');
         if ($matchManager->isCoveredByOthers($transactionId, $targetType, $targetId)) throw new RuntimeException('BankSyncAlreadyFullyMatched');
-        banksyncCheckAllocation($manualSearch, $targetType, $targetId, $allocatedAmount, $transactionId);
-        $matchManager->upsert($transactionId, $targetType, $targetId, $allocatedAmount, 0, 'manual', 'confirmed', $user->id);
+        banksyncCheckAllocation($manualSearch, $matchManager, $targetType, $targetId, $allocatedAmount, $transactionId, banksyncFullSettlement());
+        $matchManager->upsert($transactionId, $targetType, $targetId, $allocatedAmount, 0, 'manual', 'confirmed', $user->id, banksyncFullSettlement());
         if (!banksyncPostApproved($db, $entity, $transactionId, $user, $langs)) setEventMessages($langs->trans('BankSyncManualMatchConfirmed'), null, 'mesgs');
         header('Location: '.banksyncReconcileUrl($transactionId, $returnState)); exit;
     }
@@ -256,7 +273,7 @@ if (empty($allocationSummary['balanced'])) {
         print BankSyncTransactionCard::info($langs->trans('BankSyncTargetDeleted', price($match->allocated_amount).' '.$currency));
     }
 }
-if (empty($allocationSummary['balanced']) && BankSyncMatchManager::isLikelyForeignPurchase($transaction)) print BankSyncTransactionCard::info($langs->trans('BankSyncLikelyForeignPurchase'));
+if (empty($allocationSummary['balanced']) && BankSyncMatchManager::isLikelyForeignPurchase($transaction) && !array_filter(array_column($candidates, 'exchange'))) print BankSyncTransactionCard::info($langs->trans('BankSyncLikelyForeignPurchase'));
 if (empty($allocationSummary['balanced']) && in_array((string) $transaction->bank_event_type, array('card', 'transfer', 'direct_debit', 'other'), true) && $matcher->isCollector($transaction)) print BankSyncTransactionCard::info($langs->trans('BankSyncCollectorHint'));
 if ((string) $transaction->bank_event_type === 'bank_fee') print BankSyncTransactionCard::info($langs->trans('BankSyncBankFeeNoBusinessMatch'));
 elseif (empty($candidates)) {
@@ -271,7 +288,7 @@ else {
         $status = isset($candidate['status']) ? (string) $candidate['status'] : 'suggested'; $confidence = isset($candidate['confidence']) ? (int) $candidate['confidence'] : 0; $cp = banksyncConfidencePresentation($langs, $confidence); $isManual = isset($candidate['match_method']) && (string) $candidate['match_method'] === 'manual';
         print '<tr class="oddeven"><td>'.dol_escape_htmltag(banksyncTargetLabel($langs, (string) $candidate['target_type'])).'</td><td>';
         print BankSyncTransactionCard::targetLink($db, (string) $candidate['target_type'], (int) $candidate['target_id'], (string) $candidate['ref'], isset($candidate['url']) ? (string) $candidate['url'] : '');
-        print '</td><td>'.dol_escape_htmltag((string) $candidate['label']).'</td><td>'.dol_escape_htmltag(banksyncDateLabel((string) $candidate['date'])).'</td><td class="right nowraponall amount">'.BankSyncTransactionCard::money($candidate['remaining_amount'], $currency).'</td><td class="right nowraponall amount">'.BankSyncTransactionCard::money($candidate['allocated_amount'], $currency).'</td><td class="center">'.($isManual ? '<span class="badge badge-status0">'.$langs->trans('BankSyncManual').'</span>' : '<span class="badge '.dol_escape_htmltag($cp['class']).'">'.$confidence.'%</span>').'</td>';
+        print '</td><td>'.dol_escape_htmltag((string) $candidate['label']).'</td><td>'.dol_escape_htmltag(banksyncDateLabel((string) $candidate['date'])).'</td><td class="right nowraponall amount">'.BankSyncTransactionCard::money($candidate['remaining_amount'], $currency).BankSyncTransactionCard::foreignAmount($candidate).'</td><td class="right nowraponall amount">'.BankSyncTransactionCard::money($candidate['allocated_amount'], $currency).'</td><td class="center">'.($isManual ? '<span class="badge badge-status0">'.$langs->trans('BankSyncManual').'</span>' : '<span class="badge '.dol_escape_htmltag($cp['class']).'">'.$confidence.'%</span>').'</td>';
         $reasonLabels = array(); foreach ($candidate['reason_codes'] as $reasonCode) $reasonLabels[] = banksyncReasonLabel($langs, (string) $reasonCode);
         print '<td>'.dol_escape_htmltag(implode(', ', $reasonLabels)).'</td><td>';
         if ($status === 'confirmed') print '<span class="badge badge-status4">'.$langs->trans('BankSyncMatchConfirmedStatus').'</span>'; elseif ($status === 'rejected') print '<span class="badge badge-status8">'.$langs->trans('BankSyncMatchRejectedStatus').'</span>'; elseif ($status === 'posted') print '<span class="badge badge-status6">'.$langs->trans('BankSyncMatchPostedStatus').'</span>'; else print '<span class="badge '.dol_escape_htmltag($cp['class']).'">'.dol_escape_htmltag($cp['label']).'</span>';
@@ -281,7 +298,7 @@ else {
             if ($status !== 'confirmed' && $status !== 'posted' && !$isTaken && empty($allocationSummary['balanced'])) {
                 print '<form method="POST" action="'.dol_escape_htmltag($_SERVER['PHP_SELF']).'" class="inline-block"><input type="hidden" name="token" value="'.newToken().'"><input type="hidden" name="id" value="'.$transactionId.'"><input type="hidden" name="match_id" value="'.(int) $candidate['match_id'].'"><input type="hidden" name="action" value="confirm">';
                 if ($returnState !== '') print '<input type="hidden" name="return_state" value="'.dol_escape_htmltag($returnState).'">';
-                print '<input class="flat right width100" type="text" name="allocated_amount" value="'.dol_escape_htmltag(banksyncCompactDecimalInput($candidate['allocated_amount'])).'"> <button type="submit" class="button button-save">'.$langs->trans('BankSyncConfirmMatch').'</button></form> ';
+                print '<input class="flat right width100" type="text" name="allocated_amount" value="'.dol_escape_htmltag(banksyncCompactDecimalInput($candidate['allocated_amount'])).'"> '.banksyncFullSettlementBox($langs, $candidate, (float) $candidate['allocated_amount']).'<button type="submit" class="button button-save">'.$langs->trans('BankSyncConfirmMatch').'</button></form> ';
             }
             if ($status !== 'rejected' && $status !== 'posted') {
                 print '<form method="POST" action="'.dol_escape_htmltag($_SERVER['PHP_SELF']).'" class="inline-block"><input type="hidden" name="token" value="'.newToken().'"><input type="hidden" name="id" value="'.$transactionId.'"><input type="hidden" name="match_id" value="'.(int) $candidate['match_id'].'"><input type="hidden" name="action" value="reject">';
@@ -320,10 +337,11 @@ if ((string) $transaction->bank_event_type !== 'bank_fee') {
         else foreach ($manualResults as $result) {
             $freeAmount = isset($allocationSummary['remaining_amount']) ? max(0, (float) $allocationSummary['remaining_amount']) : abs((float) $transaction->amount);
             $defaultAllocation = min((float) $result['remaining_amount'], $freeAmount > 0 ? $freeAmount : (float) $result['remaining_amount']);
+            if (!empty($result['exchange'])) $defaultAllocation = BankSyncInvoiceCurrency::defaultAllocation($result['view'], $freeAmount > 0 ? $freeAmount : (float) $result['remaining_amount']);
             $defaultAllocation = BankSyncMatchManager::wholeAmount($defaultAllocation, (float) $transaction->amount, (string) $transaction->currency);
-            print '<tr class="oddeven"><td>'.BankSyncTransactionCard::targetLink($db, (string) $result['target_type'], (int) $result['target_id'], (string) $result['ref'], (string) $result['url']).'</td><td>'.dol_escape_htmltag((string) $result['label']).'</td><td>'.dol_escape_htmltag(banksyncDateLabel((string) $result['date'])).'</td><td class="right nowraponall amount">'.BankSyncTransactionCard::money($result['remaining_amount'], $currency).'</td><td class="right nowrap"><form method="POST" action="'.dol_escape_htmltag($_SERVER['PHP_SELF']).'" class="inline-block"><input type="hidden" name="token" value="'.newToken().'"><input type="hidden" name="id" value="'.$transactionId.'"><input type="hidden" name="action" value="manual_confirm"><input type="hidden" name="target_type" value="'.dol_escape_htmltag((string) $result['target_type']).'"><input type="hidden" name="target_id" value="'.(int) $result['target_id'].'">';
+            print '<tr class="oddeven"><td>'.BankSyncTransactionCard::targetLink($db, (string) $result['target_type'], (int) $result['target_id'], (string) $result['ref'], (string) $result['url']).'</td><td>'.dol_escape_htmltag((string) $result['label']).'</td><td>'.dol_escape_htmltag(banksyncDateLabel((string) $result['date'])).'</td><td class="right nowraponall amount">'.BankSyncTransactionCard::money($result['remaining_amount'], $currency).BankSyncTransactionCard::foreignAmount($result).'</td><td class="right nowrap"><form method="POST" action="'.dol_escape_htmltag($_SERVER['PHP_SELF']).'" class="inline-block"><input type="hidden" name="token" value="'.newToken().'"><input type="hidden" name="id" value="'.$transactionId.'"><input type="hidden" name="action" value="manual_confirm"><input type="hidden" name="target_type" value="'.dol_escape_htmltag((string) $result['target_type']).'"><input type="hidden" name="target_id" value="'.(int) $result['target_id'].'">';
             if ($returnState !== '') print '<input type="hidden" name="return_state" value="'.dol_escape_htmltag($returnState).'">';
-            print '<input class="flat right width100" type="text" name="allocated_amount" value="'.dol_escape_htmltag(banksyncCompactDecimalInput(number_format($defaultAllocation, 8, '.', ''))).'"> '.dol_escape_htmltag((string) $transaction->currency).' <button type="submit" class="button button-save">'.$langs->trans('BankSyncManualAssign').'</button></form></td></tr>';
+            print '<input class="flat right width100" type="text" name="allocated_amount" value="'.dol_escape_htmltag(banksyncCompactDecimalInput(number_format($defaultAllocation, 8, '.', ''))).'"> '.dol_escape_htmltag((string) $transaction->currency).' '.banksyncFullSettlementBox($langs, $result, $defaultAllocation).'<button type="submit" class="button button-save">'.$langs->trans('BankSyncManualAssign').'</button></form></td></tr>';
         }
         print '</table></div>';
     }

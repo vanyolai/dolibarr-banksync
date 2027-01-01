@@ -25,7 +25,7 @@ The first provider is **BinX CSV**. The module currently:
 - provides manual reconciliation search when automatic matching produces no useful candidate;
 - provides filtering, numbered pagination and list-position restoration during sequential reconciliation;
 - provides a read-only native posting preview before any Dolibarr core mutation;
-- can explicitly post confirmed company-currency customer/supplier invoice payments through native `Paiement` / `PaiementFourn` APIs;
+- can explicitly post confirmed customer/supplier invoice payments, also of invoices in a foreign currency, through native `Paiement` / `PaiementFourn` APIs;
 - can explicitly post bank fees through native `PaymentVarious`, which creates its linked Dolibarr bank line;
 - stores a BankSync posting audit record with a unique transaction boundary so the same bank transaction cannot be posted twice;
 - never writes directly to Dolibarr core business tables when a native domain API exists.
@@ -236,7 +236,7 @@ It stores the native object type/id and the created native bank-line id. A secon
 
 The first native-posting milestone intentionally blocks:
 
-- foreign-currency transactions (until an explicit exchange-rate workflow exists);
+- transactions of an account in a foreign currency other than invoice payments;
 - refund of a credit note, that is, money in the opposite direction;
 - mixed native target types in one transaction;
 - rounding differences of contributions and VAT, and of invoices until the two rounding accounts are set in BankSync setup;

@@ -70,6 +70,7 @@ class BankSyncCandidateMatcher
     /** @return array<int,array<string,mixed>> */
     public function refreshSuggestions($transactionId, $userId, $limit = 8)
     {
+        global $conf;
         $transaction = $this->fetchTransaction($transactionId);
         if (!$transaction) throw new RuntimeException('BankSync transaction not found.');
 
@@ -97,7 +98,9 @@ class BankSyncCandidateMatcher
         // can be identified from the bank destination account.
         $taxMappings = array();
         $vatMapping = null;
-        if ($isDebit && in_array($eventType, array('transfer', 'other'), true)) {
+        // Taxes and salaries are kept in the company currency.
+        $isCompanyCurrency = strtoupper((string) $transaction->currency) === strtoupper((string) $conf->currency);
+        if ($isDebit && $isCompanyCurrency && in_array($eventType, array('transfer', 'other'), true)) {
             $taxMappings = $this->taxAccountManager->getMappingsByAccount((string) $transaction->counterparty_account);
             $vatMapping = $this->vatAccountManager->findByAccount((string) $transaction->counterparty_account);
         }
@@ -112,7 +115,7 @@ class BankSyncCandidateMatcher
             if ($isDebit && in_array($eventType, array('transfer', 'card', 'direct_debit', 'other'), true)) {
                 $candidates = array_merge($candidates, $this->findSupplierInvoices($transaction));
             }
-            if ($isDebit && in_array($eventType, array('transfer', 'other'), true)) {
+            if ($isDebit && $isCompanyCurrency && in_array($eventType, array('transfer', 'other'), true)) {
                 $candidates = array_merge($candidates, $this->findSalaries($transaction));
                 $candidates = array_merge($candidates, $this->findSocialContributions($transaction));
                 $candidates = array_merge($candidates, $this->findVatDeclarations($transaction, false));
@@ -285,7 +288,7 @@ class BankSyncCandidateMatcher
                     }
                     $sum += (float) $candidate['allocated_amount'];
                 }
-                if (!$blocked && $this->moneyEquals($sum, abs((float) $transaction->amount))) {
+                if (!$blocked && $this->moneyEquals($sum, abs((float) $transaction->amount), (string) $transaction->currency)) {
                     foreach ($group as $candidate) {
                         $this->matchManager->upsert(
                             (int) $transactionId,
@@ -371,8 +374,15 @@ class BankSyncCandidateMatcher
         $sql .= ' WHERE entity = '.$this->entity.' AND rowid <> '.((int) $transaction->rowid);
         $sql .= " AND bank_event_type = '".$this->db->escape((string) $transaction->bank_event_type)."' AND status = 'new'";
         $sql .= " AND counterparty_name = '".$this->db->escape((string) $transaction->counterparty_name)."'";
-        $tolerance = $isExact ? 0.5 : max(0.5, BankSyncMatchManager::roundingTolerance((string) $transaction->currency));
-        $sql .= ' AND amount < 0 AND ABS(ABS(amount) - '.((float) $candidate['remaining_amount']).') <= '.((float) $tolerance);
+        $tolerance = $isExact ? self::exactTolerance((string) $transaction->currency) : max(self::exactTolerance((string) $transaction->currency), BankSyncMatchManager::roundingTolerance((string) $transaction->currency));
+        $paid = (float) $candidate['remaining_amount'];
+        if (!empty($candidate['exchange'])) {
+            // The same price is a different amount at the rate of another day.
+            $paid = abs((float) $transaction->amount);
+            $tolerance = $paid * BankSyncInvoiceCurrency::FULL_BAND;
+        }
+        $sql .= " AND currency = '".$this->db->escape((string) $transaction->currency)."'";
+        $sql .= ' AND amount < 0 AND ABS(ABS(amount) - '.$paid.') <= '.((float) $tolerance);
         $sql .= $this->dateFilter('booking_date', $date, 14, 14).' ORDER BY booking_date, rowid LIMIT 1';
         $resql = $this->db->query($sql);
         if (!$resql) throw new RuntimeException($this->db->lasterror());
@@ -707,23 +717,37 @@ class BankSyncCandidateMatcher
         return $obj ?: null;
     }
 
+    /** Invoices of the bank amount, also in the currency of the bank account or in the one that the bank converted to. */
+    private function sameAmountSql($transaction)
+    {
+        $original = BankSyncInvoiceCurrency::original($transaction);
+        $foreign = array((string) $transaction->currency => abs((float) $transaction->amount));
+        if ($original !== null) $foreign[$original['currency']] = $original['amount'];
+        $sql = 'ABS(f.total_ttc - '.abs((float) $transaction->amount).') <= 1';
+        foreach ($foreign as $code => $amount) $sql .= " OR (f.multicurrency_code = '".$this->db->escape($code)."' AND ABS(f.multicurrency_total_ttc - ".((float) $amount).') < 0.015)';
+        return $sql;
+    }
+
     private function findCustomerInvoices($transaction)
     {
+        global $conf;
         $rows = array();
         $dateFilter = $this->dateFilter('f.datef', (string) $transaction->booking_date, 365, 45);
-        $sql = 'SELECT f.rowid, f.ref, f.ref_client, f.datef, f.date_lim_reglement, f.total_ttc, f.fk_soc, s.nom,';
+        $sql = 'SELECT f.rowid, f.ref, f.ref_client, f.datef, f.date_lim_reglement, f.total_ttc, f.fk_soc, s.nom,'.BankSyncInvoiceCurrency::sqlFields($this->db, BankSyncMatchManager::TARGET_CUSTOMER_INVOICE);
         $sql .= ' COALESCE((SELECT SUM(pf.amount) FROM '.$this->db->prefix().'paiement_facture AS pf WHERE pf.fk_facture = f.rowid), 0) AS paid_amount';
         $sql .= ' FROM '.$this->db->prefix().'facture AS f INNER JOIN '.$this->db->prefix().'societe AS s ON s.rowid = f.fk_soc';
         $sql .= ' WHERE f.entity = '.$this->entity.' AND f.paye = 0 AND f.fk_statut = 1 AND f.total_ttc <> 0';
         // Same-amount invoices first, so that the row limit can never hide them.
-        $sql .= $dateFilter.' ORDER BY (ABS(f.total_ttc - '.abs((float) $transaction->amount).') <= 1) DESC, f.datef DESC'.$this->db->plimit(250, 0);
+        $sql .= $dateFilter.' ORDER BY ('.$this->sameAmountSql($transaction).') DESC, f.datef DESC'.$this->db->plimit(250, 0);
         $resql = $this->db->query($sql);
         if (!$resql) return $rows;
         while ($obj = $this->db->fetch_object($resql)) {
             $remaining = BankSyncMatchManager::openAmount((float) $obj->total_ttc, (float) $obj->paid_amount);
             if (abs($remaining) <= 0.00001) continue;
             $remaining = $this->unreservedAmount(BankSyncMatchManager::TARGET_CUSTOMER_INVOICE, (int) $obj->rowid, $remaining);
-            $candidate = $this->scoreInvoice($transaction, $obj, BankSyncMatchManager::TARGET_CUSTOMER_INVOICE, $remaining, array($obj->ref, $obj->ref_client));
+            $view = BankSyncInvoiceCurrency::view((string) $transaction->currency, (string) $conf->currency, $obj, $remaining);
+            if ($view === null) continue;
+            $candidate = $this->scoreInvoice($transaction, $obj, BankSyncMatchManager::TARGET_CUSTOMER_INVOICE, $view, array($obj->ref, $obj->ref_client));
             if ($candidate !== null) {
                 $candidate['url'] = '/compta/facture/card.php?facid='.(int) $obj->rowid;
                 $rows[] = $candidate;
@@ -735,21 +759,24 @@ class BankSyncCandidateMatcher
 
     private function findSupplierInvoices($transaction)
     {
+        global $conf;
         $rows = array();
         $dateFilter = $this->dateFilter('f.datef', (string) $transaction->booking_date, 365, 45);
-        $sql = 'SELECT f.rowid, f.ref, f.ref_supplier, f.datef, f.date_lim_reglement, f.total_ttc, f.fk_soc, s.nom,';
+        $sql = 'SELECT f.rowid, f.ref, f.ref_supplier, f.datef, f.date_lim_reglement, f.total_ttc, f.fk_soc, s.nom,'.BankSyncInvoiceCurrency::sqlFields($this->db, BankSyncMatchManager::TARGET_SUPPLIER_INVOICE);
         $sql .= ' COALESCE((SELECT SUM(pf.amount) FROM '.$this->db->prefix().'paiementfourn_facturefourn AS pf WHERE pf.fk_facturefourn = f.rowid), 0) AS paid_amount';
         $sql .= ' FROM '.$this->db->prefix().'facture_fourn AS f INNER JOIN '.$this->db->prefix().'societe AS s ON s.rowid = f.fk_soc';
         $sql .= ' WHERE f.entity = '.$this->entity.' AND f.paye = 0 AND f.fk_statut = 1 AND f.total_ttc <> 0';
         // Same-amount invoices first, so that the row limit can never hide them.
-        $sql .= $dateFilter.' ORDER BY (ABS(f.total_ttc - '.abs((float) $transaction->amount).') <= 1) DESC, f.datef DESC'.$this->db->plimit(250, 0);
+        $sql .= $dateFilter.' ORDER BY ('.$this->sameAmountSql($transaction).') DESC, f.datef DESC'.$this->db->plimit(250, 0);
         $resql = $this->db->query($sql);
         if (!$resql) return $rows;
         while ($obj = $this->db->fetch_object($resql)) {
             $remaining = BankSyncMatchManager::openAmount((float) $obj->total_ttc, (float) $obj->paid_amount);
             if (abs($remaining) <= 0.00001) continue;
             $remaining = $this->unreservedAmount(BankSyncMatchManager::TARGET_SUPPLIER_INVOICE, (int) $obj->rowid, $remaining);
-            $candidate = $this->scoreInvoice($transaction, $obj, BankSyncMatchManager::TARGET_SUPPLIER_INVOICE, $remaining, array($obj->ref_supplier, $obj->ref));
+            $view = BankSyncInvoiceCurrency::view((string) $transaction->currency, (string) $conf->currency, $obj, $remaining);
+            if ($view === null) continue;
+            $candidate = $this->scoreInvoice($transaction, $obj, BankSyncMatchManager::TARGET_SUPPLIER_INVOICE, $view, array($obj->ref_supplier, $obj->ref));
             if ($candidate !== null) {
                 $candidate['url'] = '/fourn/facture/card.php?facid='.(int) $obj->rowid;
                 $rows[] = $candidate;
@@ -790,13 +817,14 @@ class BankSyncCandidateMatcher
         $amount = abs((float) $transaction->amount);
         foreach ($rows as $row) if ($this->amountFits($row) && array_intersect(self::PARTNER_PROOFS, $row['reason_codes'])) return $rows;
         foreach ($rows as $i => $row) {
-            if ((float) $row['remaining_amount'] <= $amount || !in_array('date', $row['reason_codes'], true)) continue;
+            // Parts in the company currency never add up to an invoice at the rate of another day.
+            if (!empty($row['exchange']) || (float) $row['remaining_amount'] <= $amount || !in_array('date', $row['reason_codes'], true)) continue;
             if (!array_intersect(self::PARTNER_PROOFS, $row['reason_codes']) || $this->namesAnotherInvoice($transaction, $row)) continue;
             $payments = array();
             foreach ($this->findSiblingPayments($transaction, $row) as $sibling) {
                 if (!$this->namesAnotherInvoice($sibling, $row)) $payments[(int) $sibling->rowid] = abs((float) $sibling->amount);
             }
-            $sets = $this->paymentSets($payments, (float) $row['remaining_amount'] - $amount);
+            $sets = $this->paymentSets($payments, (float) $row['remaining_amount'] - $amount, (string) $transaction->currency);
             // Two ways to add up the same invoice prove neither.
             if (count($sets) !== 1) continue;
             $others = array_intersect_key($payments, array_flip($sets[0]));
@@ -836,10 +864,10 @@ class BankSyncCandidateMatcher
      * @param array<int,float> $payments
      * @return array<int,array<int,int>> Sets of transaction ids
      */
-    private function paymentSets(array $payments, $missing)
+    private function paymentSets(array $payments, $missing, $currency)
     {
-        $fits = function ($sum) use ($missing) {
-            return $this->moneyEquals($sum, $missing) || BankSyncMatchManager::isUnpayableFraction($sum - $missing);
+        $fits = function ($sum) use ($missing, $currency) {
+            return $this->moneyEquals($sum, $missing, $currency) || BankSyncMatchManager::isUnpayableFraction($sum - $missing, $currency);
         };
         $sets = array();
         $ids = array_keys($payments);
@@ -855,7 +883,10 @@ class BankSyncCandidateMatcher
     {
         $table = (string) $candidate['target_type'] === BankSyncMatchManager::TARGET_CUSTOMER_INVOICE ? 'facture' : 'facture_fourn';
         $sql = 'SELECT rowid FROM '.$this->db->prefix().$table.' WHERE entity = '.$this->entity.' AND paye = 0 AND fk_statut = 1';
-        $sql .= ' AND fk_soc = '.((int) $candidate['partner_id']).' AND rowid <> '.((int) $candidate['target_id']).' AND ABS(total_ttc - '.((float) $amount).') <= 1'.$this->db->plimit(1, 0);
+        $sql .= ' AND fk_soc = '.((int) $candidate['partner_id']).' AND rowid <> '.((int) $candidate['target_id']);
+        if ($candidate['invoice_currency'] === '') $sql .= ' AND ABS(total_ttc - '.((float) $amount).') <= 1';
+        else $sql .= " AND multicurrency_code = '".$this->db->escape((string) $candidate['invoice_currency'])."' AND ABS(multicurrency_total_ttc - ".((float) $amount).') < 0.015';
+        $sql .= $this->db->plimit(1, 0);
         $resql = $this->db->query($sql);
         if (!$resql) throw new RuntimeException($this->db->lasterror());
         $found = (bool) $this->db->fetch_object($resql);
@@ -921,7 +952,7 @@ class BankSyncCandidateMatcher
                 $total += (float) $rows[$i]['remaining_amount'];
                 if (!array_intersect(array_merge(self::PARTNER_PROOFS, array('account')), $rows[$i]['reason_codes'])) $identified = false;
             }
-            if (!$this->moneyEquals($total, abs((float) $transaction->amount))) continue;
+            if (!$this->moneyEquals($total, abs((float) $transaction->amount), (string) $transaction->currency)) continue;
             foreach ($indexes as $i) {
                 $rows[$i]['confidence'] = min(100, $rows[$i]['confidence'] + 40);
                 $rows[$i]['reasons'][] = 'Named documents add up to the bank amount';
@@ -950,7 +981,7 @@ class BankSyncCandidateMatcher
             if (!empty($candidate['group_key'])) $groups[(string) $candidate['group_key']][] = $i;
         }
         foreach ($groups as $indexes) {
-            if (count($indexes) < 2 || !$this->moneyEquals(array_sum(array_intersect_key($exact, array_flip($indexes))), $bankAmount)) continue;
+            if (count($indexes) < 2 || !$this->moneyEquals(array_sum(array_intersect_key($exact, array_flip($indexes))), $bankAmount, (string) $transaction->currency)) continue;
             $sum = 0.0;
             foreach ($indexes as $i) $sum += (float) $candidates[$i]['allocated_amount'];
             for ($missing = (int) round($bankAmount - $sum); $missing !== 0; $missing -= $step) {
@@ -965,13 +996,24 @@ class BankSyncCandidateMatcher
         return $candidates;
     }
 
-    private function scoreInvoice($transaction, $invoice, $targetType, $remaining, array $refs)
+    /** @param array<string,mixed> $view Open amount of the invoice, see BankSyncInvoiceCurrency::view() */
+    private function scoreInvoice($transaction, $invoice, $targetType, array $view, array $refs)
     {
+        $remaining = (float) $view['open'];
+        $isExchange = $view['mode'] === BankSyncInvoiceCurrency::MODE_EXCHANGE;
+        $original = BankSyncInvoiceCurrency::originalFor($transaction, $view);
         $score = 0; $reasons = array(); $reasonCodes = array();
         $amount = abs((float) $transaction->amount);
         $isCard = ((string) $transaction->bank_event_type === 'card');
 
-        if ($this->moneyEquals($amount, $remaining)) {
+        if ($isExchange) {
+            // The forint amount depends on the rate of the day, so only the original amount can be exact.
+            if ($original !== null && abs($original - $view['open_foreign']) < 0.015) {
+                $score += 40; $reasons[] = 'Exact amount in the currency of the invoice'; $reasonCodes[] = 'amount'; $reasonCodes[] = 'amount_original';
+            } elseif ($original === null && BankSyncInvoiceCurrency::isNear($amount, $remaining)) {
+                $score += 25; $reasons[] = 'Amount close to the invoice at its own exchange rate'; $reasonCodes[] = 'amount_exchange';
+            }
+        } elseif ($this->moneyEquals($amount, $remaining, (string) $transaction->currency)) {
             $score += 40; $reasons[] = 'Exact amount'; $reasonCodes[] = 'amount';
         } elseif ($remaining > 0 && abs($amount - $remaining) <= BankSyncMatchManager::roundingTolerance((string) $transaction->currency) + 0.00001) {
             $score += 35; $reasons[] = 'Amount equal within rounding'; $reasonCodes[] = 'amount_rounding';
@@ -1026,14 +1068,14 @@ class BankSyncCandidateMatcher
             'partner_id' => (int) $invoice->fk_soc,
             'date' => (string) $invoice->datef,
             'remaining_amount' => $this->decimalString($remaining),
-            'allocated_amount' => $this->decimalString(min($amount, $remaining)),
+            'allocated_amount' => $this->decimalString(BankSyncInvoiceCurrency::defaultAllocation($view, $amount, $original)),
             'confidence' => $score,
             'reasons' => $reasons,
             'reason_codes' => $reasonCodes,
             'date_distance' => $days === null ? PHP_INT_MAX : $days,
             'amount_distance' => abs($amount - $remaining),
             'url' => '',
-        );
+        ) + BankSyncInvoiceCurrency::fields($view);
     }
 
     private function findSalaries($transaction)
@@ -1463,9 +1505,15 @@ class BankSyncCandidateMatcher
         return trim((string) $fallback);
     }
 
-    private function moneyEquals($a, $b)
+    /** Half a forint; other currencies have cents. */
+    private static function exactTolerance($currency)
     {
-        return abs((float) $a - (float) $b) <= 0.5;
+        return strtoupper(trim((string) $currency)) === 'HUF' ? 0.5 : 0.005;
+    }
+
+    private function moneyEquals($a, $b, $currency = 'HUF')
+    {
+        return abs((float) $a - (float) $b) <= self::exactTolerance($currency) + 0.00001;
     }
 
     private function decimalString($value)

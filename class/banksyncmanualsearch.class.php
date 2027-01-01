@@ -2,6 +2,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
 require_once __DIR__.'/banksyncmatchmanager.class.php';
+require_once __DIR__.'/banksynccandidatematcher.class.php';
 
 /**
  * Broad manual target search for reconciliation.
@@ -58,17 +59,19 @@ class BankSyncManualSearch
         switch ((string) $targetType) {
             case BankSyncMatchManager::TARGET_CUSTOMER_INVOICE:
                 $sql = 'SELECT f.rowid, f.ref, f.ref_client, f.datef AS target_date, f.total_ttc, f.fk_soc, s.nom AS target_label,';
+                $sql .= BankSyncInvoiceCurrency::sqlFields($this->db, BankSyncMatchManager::TARGET_CUSTOMER_INVOICE);
                 $sql .= ' COALESCE((SELECT SUM(pf.amount) FROM '.$this->db->prefix().'paiement_facture AS pf WHERE pf.fk_facture = f.rowid), 0) AS paid_amount';
                 $sql .= ' FROM '.$this->db->prefix().'facture AS f INNER JOIN '.$this->db->prefix().'societe AS s ON s.rowid = f.fk_soc';
                 $sql .= ' WHERE f.entity = '.$this->entity.' AND f.rowid = '.$targetId.' LIMIT 1';
-                return $this->fetchInvoiceTarget($sql, BankSyncMatchManager::TARGET_CUSTOMER_INVOICE, '/compta/facture/card.php?facid=', 'ref_client');
+                return $this->fetchInvoiceTarget($sql, $transactionId, BankSyncMatchManager::TARGET_CUSTOMER_INVOICE, '/compta/facture/card.php?facid=', 'ref_client');
 
             case BankSyncMatchManager::TARGET_SUPPLIER_INVOICE:
                 $sql = 'SELECT f.rowid, f.ref, f.ref_supplier, f.datef AS target_date, f.total_ttc, f.fk_soc, s.nom AS target_label,';
+                $sql .= BankSyncInvoiceCurrency::sqlFields($this->db, BankSyncMatchManager::TARGET_SUPPLIER_INVOICE);
                 $sql .= ' COALESCE((SELECT SUM(pf.amount) FROM '.$this->db->prefix().'paiementfourn_facturefourn AS pf WHERE pf.fk_facturefourn = f.rowid), 0) AS paid_amount';
                 $sql .= ' FROM '.$this->db->prefix().'facture_fourn AS f INNER JOIN '.$this->db->prefix().'societe AS s ON s.rowid = f.fk_soc';
                 $sql .= ' WHERE f.entity = '.$this->entity.' AND f.rowid = '.$targetId.' LIMIT 1';
-                return $this->fetchInvoiceTarget($sql, BankSyncMatchManager::TARGET_SUPPLIER_INVOICE, '/fourn/facture/card.php?facid=', 'ref_supplier');
+                return $this->fetchInvoiceTarget($sql, $transactionId, BankSyncMatchManager::TARGET_SUPPLIER_INVOICE, '/fourn/facture/card.php?facid=', 'ref_supplier');
 
             case BankSyncMatchManager::TARGET_SALARY:
                 $sql = 'SELECT s.rowid, s.ref, s.datep AS payment_date, s.datesp AS period_start, s.dateep AS period_end, s.amount, s.label, u.firstname, u.lastname,';
@@ -155,6 +158,7 @@ class BankSyncManualSearch
     private function searchCustomerInvoices($transaction, $query, $limit)
     {
         $sql = 'SELECT f.rowid, f.ref, f.ref_client, f.datef AS target_date, f.total_ttc, f.fk_soc, s.nom AS target_label,';
+        $sql .= BankSyncInvoiceCurrency::sqlFields($this->db, BankSyncMatchManager::TARGET_CUSTOMER_INVOICE);
         $sql .= ' COALESCE((SELECT SUM(pf.amount) FROM '.$this->db->prefix().'paiement_facture AS pf WHERE pf.fk_facture = f.rowid), 0) AS paid_amount';
         $sql .= ' FROM '.$this->db->prefix().'facture AS f INNER JOIN '.$this->db->prefix().'societe AS s ON s.rowid = f.fk_soc';
         $sql .= ' WHERE f.entity = '.$this->entity.' AND f.paye = 0 AND f.fk_statut = 1';
@@ -166,6 +170,7 @@ class BankSyncManualSearch
     private function searchSupplierInvoices($transaction, $query, $limit)
     {
         $sql = 'SELECT f.rowid, f.ref, f.ref_supplier, f.datef AS target_date, f.total_ttc, f.fk_soc, s.nom AS target_label,';
+        $sql .= BankSyncInvoiceCurrency::sqlFields($this->db, BankSyncMatchManager::TARGET_SUPPLIER_INVOICE);
         $sql .= ' COALESCE((SELECT SUM(pf.amount) FROM '.$this->db->prefix().'paiementfourn_facturefourn AS pf WHERE pf.fk_facturefourn = f.rowid), 0) AS paid_amount';
         $sql .= ' FROM '.$this->db->prefix().'facture_fourn AS f INNER JOIN '.$this->db->prefix().'societe AS s ON s.rowid = f.fk_soc';
         $sql .= ' WHERE f.entity = '.$this->entity.' AND f.paye = 0 AND f.fk_statut = 1';
@@ -176,6 +181,7 @@ class BankSyncManualSearch
 
     private function invoiceRows($sql, $transaction, $targetType, $urlPrefix, $preferredRefField, $limit)
     {
+        global $conf;
         $rows = array();
         $resql = $this->db->query($sql);
         if (!$resql) return $rows;
@@ -185,6 +191,9 @@ class BankSyncManualSearch
             if (abs($remaining) <= 0.00001) continue;
             // A credit note lowers a payment in the usual direction. Its refund is a different case.
             if ($remaining < 0 && ((float) $transaction->amount > 0) !== ($targetType === BankSyncMatchManager::TARGET_CUSTOMER_INVOICE)) continue;
+            $view = BankSyncInvoiceCurrency::view((string) $transaction->currency, (string) $conf->currency, $obj, $remaining);
+            if ($view === null) continue;
+            $remaining = $view['open'];
             $preferred = isset($obj->{$preferredRefField}) ? trim((string) $obj->{$preferredRefField}) : '';
             $ref = $preferred !== '' ? $preferred : (string) $obj->ref;
             $rows[] = array(
@@ -197,7 +206,8 @@ class BankSyncManualSearch
                 'suggested_allocation' => $this->decimal(min($bankAmount, $remaining)),
                 'distance' => abs($remaining - $bankAmount),
                 'url' => $urlPrefix.(int) $obj->rowid,
-            );
+                'view' => $view,
+            ) + BankSyncInvoiceCurrency::fields($view);
         }
         $this->db->free($resql);
         usort($rows, function ($a, $b) {
@@ -207,13 +217,16 @@ class BankSyncManualSearch
         return array_slice($rows, 0, $limit);
     }
 
-    private function fetchInvoiceTarget($sql, $targetType, $urlPrefix, $preferredRefField)
+    private function fetchInvoiceTarget($sql, $transactionId, $targetType, $urlPrefix, $preferredRefField)
     {
+        global $conf;
         $resql = $this->db->query($sql);
         if (!$resql) return null;
         $obj = $this->db->fetch_object($resql); $this->db->free($resql);
         if (!$obj) return null;
         $remaining = BankSyncMatchManager::openAmount((float) $obj->total_ttc, (float) $obj->paid_amount + $this->reservedAmount((int) $obj->rowid));
+        $transaction = (new BankSyncCandidateMatcher($this->db, $this->entity))->fetchTransaction((int) $transactionId);
+        $view = $transaction ? BankSyncInvoiceCurrency::view((string) $transaction->currency, (string) $conf->currency, $obj, $remaining) : null;
         $preferred = isset($obj->{$preferredRefField}) ? trim((string) $obj->{$preferredRefField}) : '';
         return array(
             'target_type' => $targetType,
@@ -221,9 +234,10 @@ class BankSyncManualSearch
             'ref' => $preferred !== '' ? $preferred : (string) $obj->ref,
             'label' => (string) $obj->target_label,
             'date' => (string) $obj->target_date,
-            'remaining_amount' => $this->decimal($remaining),
+            'remaining_amount' => $this->decimal($view === null ? $remaining : $view['open']),
             'url' => $urlPrefix.(int) $obj->rowid,
-        );
+            'view' => $view,
+        ) + ($view === null ? array() : BankSyncInvoiceCurrency::fields($view));
     }
 
     /** The other open bank accounts of the books. A transfer always takes the whole bank amount. */

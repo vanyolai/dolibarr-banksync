@@ -212,7 +212,7 @@ if (empty($preview['rows'])) {
         print BankSyncTransactionCard::targetLink($db, (string) $row['target_type'], (int) $row['target_id'], (string) $row['ref'], (string) $row['url']);
         print '</td><td>'.dol_escape_htmltag((string) $row['label']).'</td>';
         print '<td class="right nowraponall amount">'.BankSyncTransactionCard::money($row['allocated_amount'], $currency).'</td>';
-        print '<td class="right nowraponall amount">'.($row['remaining_before'] === null ? '—' : BankSyncTransactionCard::money($row['remaining_before'], $currency)).'</td>';
+        print '<td class="right nowraponall amount">'.($row['remaining_before'] === null ? '—' : BankSyncTransactionCard::money($row['remaining_before'], $currency).($alreadyPosted ? '' : BankSyncTransactionCard::foreignAmount($row))).'</td>';
         print '<td class="right nowraponall amount">'.($row['remaining_after'] === null ? '—' : BankSyncTransactionCard::money($row['remaining_after'], $currency)).'</td></tr>';
     }
 }
@@ -223,6 +223,12 @@ if (!empty($preview['rounding_adjustment'])) {
     print BankSyncTransactionCard::info($langs->trans($rounding['is_loss'] ? 'BankSyncPostingRoundingLoss' : 'BankSyncPostingRoundingGain', price($rounding['amount']).' '.(string) $preview['currency'], (string) $rounding['accountancy_code']));
 } elseif (abs((float) $preview['rounding_difference']) > 0.00001) {
     print '<br><div class="warning">'.$langs->trans('BankSyncRoundingDifference').': <strong>'.price(abs((float) $preview['rounding_difference'])).' '.dol_escape_htmltag((string) $preview['currency']).'</strong></div>';
+}
+
+if (!empty($preview['exchange_adjustment'])) {
+    $exchange = $preview['exchange_adjustment'];
+    $account = (string) $exchange['accountancy_code'] !== '' ? (string) $exchange['accountancy_code'] : '—';
+    print BankSyncTransactionCard::info($langs->trans($exchange['is_loss'] ? 'BankSyncPostingExchangeLoss' : 'BankSyncPostingExchangeGain', price($exchange['amount']).' '.$currency, $account));
 }
 
 print '<br><div class="opacitymedium">'.$langs->trans('BankSyncPostingPreviewOnly').'</div>';

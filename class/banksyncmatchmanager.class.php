@@ -1,6 +1,8 @@
 <?php
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
+require_once __DIR__.'/banksyncinvoicecurrency.class.php';
+
 /**
  * Generic reconciliation allocation manager.
  *
@@ -51,7 +53,8 @@ class BankSyncMatchManager
         $this->entity = (int) $entity;
     }
 
-    public function upsert($transactionId, $targetType, $targetId, $allocatedAmount, $confidence, $method, $status, $userId)
+    /** @param bool|null $full The person's answer whether an invoice in a foreign currency is settled in full */
+    public function upsert($transactionId, $targetType, $targetId, $allocatedAmount, $confidence, $method, $status, $userId, $full = null)
     {
         $transactionId = (int) $transactionId;
         $targetId = (int) $targetId;
@@ -62,11 +65,12 @@ class BankSyncMatchManager
             throw new InvalidArgumentException('Invalid reconciliation target.');
         }
 
+        $settled = in_array($status, array('confirmed', 'posted'), true) ? $this->settlementFor($transactionId, $targetType, $targetId, $allocatedAmount, $full) : null;
         $existing = $this->findExisting($transactionId, $targetType, $targetId);
         if ($existing) {
             $id = (int) $existing->rowid;
             $sql = 'UPDATE '.$this->db->prefix().'banksync_match SET';
-            $sql .= " allocated_amount = '".$this->db->escape($allocatedAmount)."'";
+            $sql .= " allocated_amount = '".$this->db->escape($allocatedAmount)."', settled_amount = ".self::nullableAmount($settled);
             $sql .= ', confidence = '.$confidence;
             $sql .= ", match_method = '".$this->db->escape((string) $method)."'";
             $sql .= ", status = '".$this->db->escape($status)."'";
@@ -77,7 +81,7 @@ class BankSyncMatchManager
             return $id;
         }
 
-        $id = $this->insert($transactionId, $targetType, $targetId, $allocatedAmount, $confidence, $method, $status, $userId);
+        $id = $this->insert($transactionId, $targetType, $targetId, $allocatedAmount, $confidence, $method, $status, $userId, $settled);
         $this->syncTransactionStatus($transactionId);
         return $id;
     }
@@ -107,12 +111,13 @@ class BankSyncMatchManager
         if (!$this->db->query($sql)) throw new RuntimeException($this->db->lasterror());
     }
 
-    public function setStatus($matchId, $status, $userId, $transactionId = 0, $allocatedAmount = null)
+    /** @param bool|null $full See upsert() */
+    public function setStatus($matchId, $status, $userId, $transactionId = 0, $allocatedAmount = null, $full = null)
     {
         if (!in_array($status, array('suggested', 'confirmed', 'rejected', 'posted'), true)) {
             throw new InvalidArgumentException('Invalid reconciliation status.');
         }
-        $sql = 'SELECT fk_transaction, target_type, target_id FROM '.$this->db->prefix().'banksync_match';
+        $sql = 'SELECT fk_transaction, target_type, target_id, allocated_amount FROM '.$this->db->prefix().'banksync_match';
         $sql .= ' WHERE rowid = '.((int) $matchId).' AND entity = '.$this->entity;
         if ((int) $transactionId > 0) $sql .= ' AND fk_transaction = '.((int) $transactionId);
         $sql .= ' LIMIT 1';
@@ -131,8 +136,12 @@ class BankSyncMatchManager
         $sql = 'UPDATE '.$this->db->prefix().'banksync_match';
         $sql .= " SET status = '".$this->db->escape($status)."', fk_user_modif = ".((int) $userId);
         if ($allocatedAmount !== null && $allocatedAmount !== '') {
-            $sql .= ", allocated_amount = '".$this->db->escape($this->allocationFor($actualTransactionId, $allocatedAmount))."'";
+            $allocatedAmount = $this->allocationFor($actualTransactionId, $allocatedAmount);
+            $sql .= ", allocated_amount = '".$this->db->escape($allocatedAmount)."'";
+        } else {
+            $allocatedAmount = (string) $obj->allocated_amount;
         }
+        if ($status === 'confirmed') $sql .= ', settled_amount = '.self::nullableAmount($this->settlementFor($actualTransactionId, (string) $obj->target_type, (int) $obj->target_id, $allocatedAmount, $full));
         $sql .= ' WHERE rowid = '.((int) $matchId).' AND entity = '.$this->entity;
         if (!$this->db->query($sql)) throw new RuntimeException($this->db->lasterror());
         $this->syncTransactionStatus($actualTransactionId);
@@ -204,14 +213,15 @@ class BankSyncMatchManager
 
     /**
      * Amounts already confirmed for other transactions but not posted yet. Posted ones are
-     * Dolibarr payments and lower the open balance by themselves.
+     * Dolibarr payments and lower the open balance by themselves. Invoices are counted in the
+     * company currency, whatever the currency of the bank account is.
      *
      * @return array<int,array{amount:float,transaction_id:int}> Keyed by target id
      */
     public function getReservedAmounts($targetType, $exceptTransactionId)
     {
         $reserved = array();
-        $sql = 'SELECT target_id, SUM(allocated_amount) AS amount, MIN(fk_transaction) AS fk_transaction FROM '.$this->db->prefix().'banksync_match';
+        $sql = 'SELECT target_id, SUM(COALESCE(settled_amount, allocated_amount)) AS amount, MIN(fk_transaction) AS fk_transaction FROM '.$this->db->prefix().'banksync_match';
         $sql .= ' WHERE entity = '.$this->entity." AND status = 'confirmed' AND fk_transaction <> ".((int) $exceptTransactionId);
         $sql .= " AND target_type = '".$this->db->escape((string) $targetType)."' GROUP BY target_id";
         $resql = $this->db->query($sql);
@@ -219,6 +229,44 @@ class BankSyncMatchManager
         while ($obj = $this->db->fetch_object($resql)) $reserved[(int) $obj->target_id] = array('amount' => (float) $obj->amount, 'transaction_id' => (int) $obj->fk_transaction);
         $this->db->free($resql);
         return $reserved;
+    }
+
+    /**
+     * What an allocation settles of an invoice in a foreign currency, in the company currency.
+     *
+     * @return float|null Null when the allocation itself is that amount
+     */
+    public function settlementFor($transactionId, $targetType, $targetId, $allocated, $full = null)
+    {
+        global $conf;
+        if (!in_array((string) $targetType, array(self::TARGET_CUSTOMER_INVOICE, self::TARGET_SUPPLIER_INVOICE), true)) return null;
+        $invoice = BankSyncInvoiceCurrency::load($this->db, $this->entity, $targetType, $targetId);
+        if (!$invoice) return null;
+        $sql = 'SELECT currency, provider, reference FROM '.$this->db->prefix().'banksync_transaction WHERE rowid = '.((int) $transactionId).' AND entity = '.$this->entity;
+        $resql = $this->db->query($sql);
+        if (!$resql) throw new RuntimeException($this->db->lasterror());
+        $transaction = $this->db->fetch_object($resql);
+        $this->db->free($resql);
+        if (!$transaction) return null;
+        $reserved = $this->getReservedAmounts($targetType, $transactionId);
+        $used = (float) $invoice->paid_amount + (isset($reserved[(int) $targetId]) ? $reserved[(int) $targetId]['amount'] : 0.0);
+        $view = BankSyncInvoiceCurrency::view((string) $transaction->currency, (string) $conf->currency, $invoice, self::openAmount((float) $invoice->total_ttc, $used));
+        if ($view === null) return null;
+        return BankSyncInvoiceCurrency::settled($view, $allocated, $full, $this->originalOfWhole($transactionId, $transaction, $targetType, $targetId, $view), getDolGlobalInt('MAIN_MAX_DECIMALS_TOT', 2));
+    }
+
+    /** The converted amount that the bank told belongs to the whole payment, so it says nothing once the payment is divided. */
+    private function originalOfWhole($transactionId, $transaction, $targetType, $targetId, array $view)
+    {
+        foreach ($this->getForTransaction($transactionId) as $match) {
+            if (in_array((string) $match->status, array('confirmed', 'posted'), true) && ((string) $match->target_type !== (string) $targetType || (int) $match->target_id !== (int) $targetId)) return null;
+        }
+        return BankSyncInvoiceCurrency::originalFor($transaction, $view);
+    }
+
+    private static function nullableAmount($amount)
+    {
+        return $amount === null ? 'NULL' : number_format((float) $amount, 8, '.', '');
     }
 
     /**
@@ -271,7 +319,7 @@ class BankSyncMatchManager
     public function getForTransaction($transactionId)
     {
         $rows = array();
-        $sql = 'SELECT rowid, target_type, target_id, allocated_amount, confidence, match_method, status';
+        $sql = 'SELECT rowid, target_type, target_id, allocated_amount, settled_amount, confidence, match_method, status';
         $sql .= ' FROM '.$this->db->prefix().'banksync_match';
         $sql .= ' WHERE entity = '.$this->entity.' AND fk_transaction = '.((int) $transactionId);
         $sql .= " ORDER BY CASE status WHEN 'confirmed' THEN 0 WHEN 'posted' THEN 1 WHEN 'suggested' THEN 2 ELSE 3 END, confidence DESC, rowid ASC";
@@ -340,14 +388,14 @@ class BankSyncMatchManager
         return $obj ?: null;
     }
 
-    private function insert($transactionId, $targetType, $targetId, $allocatedAmount, $confidence, $method, $status, $userId)
+    private function insert($transactionId, $targetType, $targetId, $allocatedAmount, $confidence, $method, $status, $userId, $settled = null)
     {
         $sql = 'INSERT INTO '.$this->db->prefix().'banksync_match (';
-        $sql .= 'entity, fk_transaction, target_type, target_id, allocated_amount, confidence, match_method, status, date_creation, fk_user_create';
+        $sql .= 'entity, fk_transaction, target_type, target_id, allocated_amount, settled_amount, confidence, match_method, status, date_creation, fk_user_create';
         $sql .= ') VALUES (';
         $sql .= $this->entity.', '.((int) $transactionId);
         $sql .= ", '".$this->db->escape((string) $targetType)."', ".((int) $targetId);
-        $sql .= ", '".$this->db->escape($this->allocationFor($transactionId, $allocatedAmount))."'";
+        $sql .= ", '".$this->db->escape($this->allocationFor($transactionId, $allocatedAmount))."', ".self::nullableAmount($settled);
         $sql .= ', '.max(0, min(100, (int) $confidence));
         $sql .= ", '".$this->db->escape((string) $method)."'";
         $sql .= ", '".$this->db->escape((string) $status)."'";
@@ -390,21 +438,25 @@ class BankSyncMatchManager
         return (float) $total < 0 ? min(0.0, $left) : max(0.0, $left);
     }
 
-    /** True when an allocation has the sign of the open amount and does not take more than that. */
-    public static function allocationFits($allocated, $open)
+    /**
+     * True when an allocation has the sign of the open amount and does not take more than that.
+     *
+     * @param string $currency Currency of the two amounts, empty for the company currency
+     */
+    public static function allocationFits($allocated, $open, $currency = '')
     {
         $allocated = (float) $allocated;
         $open = (float) $open;
         $excess = $allocated < 0 ? min(0.0, $open) - $allocated : $allocated - max(0.0, $open);
         // A whole-forint payment may exceed a total like 34,694.98 by the missing fraction.
-        return $excess <= 0.00001 || (self::isWhole($allocated) && self::isUnpayableFraction($excess));
+        return $excess <= 0.00001 || (self::isWhole($allocated) && self::isUnpayableFraction($excess, $currency));
     }
 
     /** True for a difference smaller than the forint, the smallest amount a bank can move. */
-    public static function isUnpayableFraction($amount)
+    public static function isUnpayableFraction($amount, $currency = '')
     {
         global $conf;
-        return strtoupper((string) $conf->currency) === 'HUF' && abs((float) $amount) > 0.00001 && abs((float) $amount) < 0.99999;
+        return strtoupper(trim((string) $currency) !== '' ? trim((string) $currency) : (string) $conf->currency) === 'HUF' && abs((float) $amount) > 0.00001 && abs((float) $amount) < 0.99999;
     }
 
     /**
