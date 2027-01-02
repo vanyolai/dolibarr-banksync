@@ -23,6 +23,7 @@ The first provider is **BinX CSV**. The module currently:
 - stores suggestions and human decisions in a generic N:N reconciliation/allocation model;
 - supports partial payments and one bank transaction allocated across multiple invoices;
 - provides manual reconciliation search when automatic matching produces no useful candidate;
+- lists imported and manually recorded bank movements together, per account, with one-click assignment of strong suggestions;
 - provides filtering, numbered pagination and list-position restoration during sequential reconciliation;
 - provides a read-only native posting preview before any Dolibarr core mutation;
 - can explicitly post confirmed customer/supplier invoice payments, also of invoices in a foreign currency, through native `Paiement` / `PaiementFourn` APIs;
