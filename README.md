@@ -190,7 +190,7 @@ HUF reconciliation tolerates up to ±1 HUF for matching status; other currencies
 
 ## Native posting
 
-Posting is a separate workflow. By default it is an explicit step; the posting mode of the setup can also post a transaction right when its match is confirmed (see `docs/DECISIONS.md`):
+Posting is a separate workflow. By default a transaction is posted right when its match is confirmed; the posting mode of the setup can also make it an explicit step (see `docs/DECISIONS.md`):
 
 ```text
 import

@@ -42,7 +42,7 @@ if ($action === 'save') {
         if (dolibarr_set_const($db, $name, trim((string) GETPOST($name, 'alphanohtml')), 'chaine', 0, '', (int) $conf->entity) <= 0) $resconst = -1;
     }
     $postingMode = GETPOST('BANKSYNC_POSTING_MODE', 'aZ09');
-    if (!in_array($postingMode, array(BankSyncBulkPosting::MODE_APPROVAL, BankSyncBulkPosting::MODE_AUTO), true)) $postingMode = BankSyncBulkPosting::MODE_MANUAL;
+    if (!in_array($postingMode, array(BankSyncBulkPosting::MODE_MANUAL, BankSyncBulkPosting::MODE_APPROVAL), true)) $postingMode = BankSyncBulkPosting::MODE_AUTO;
     if (dolibarr_set_const($db, 'BANKSYNC_POSTING_MODE', $postingMode, 'chaine', 0, '', (int) $conf->entity) <= 0) $resconst = -1;
     if (dolibarr_set_const($db, 'BANKSYNC_COLLECTOR_NAMES', trim((string) GETPOST('BANKSYNC_COLLECTOR_NAMES', 'alphanohtml')), 'chaine', 0, '', (int) $conf->entity) <= 0) $resconst = -1;
     if ($resconst > 0) {
@@ -106,7 +106,7 @@ print '<tr class="oddeven"><td>'.$langs->trans('BankSyncVersion').'</td><td>'.do
 print '<tr class="oddeven"><td>'.$langs->trans('BankSyncAvailableProviders').'</td><td>BinX CSV, Wise CSV, Wise API</td></tr>';
 $form = new Form($db);
 $postingModes = array();
-foreach (array(BankSyncBulkPosting::MODE_MANUAL, BankSyncBulkPosting::MODE_APPROVAL, BankSyncBulkPosting::MODE_AUTO) as $mode) $postingModes[$mode] = $langs->trans('BankSyncPostingMode_'.$mode);
+foreach (array(BankSyncBulkPosting::MODE_AUTO, BankSyncBulkPosting::MODE_APPROVAL, BankSyncBulkPosting::MODE_MANUAL) as $mode) $postingModes[$mode] = $langs->trans('BankSyncPostingMode_'.$mode);
 print '<tr class="oddeven"><td>'.$langs->trans('BankSyncPostingMode').'<br><span class="opacitymedium">'.$langs->trans('BankSyncPostingModeHelp').'</span></td>';
 print '<td>'.$form->selectarray('BANKSYNC_POSTING_MODE', $postingModes, BankSyncBulkPosting::mode(), 0, 0, 0, '', 0, 0, 0, '', 'minwidth300').'</td></tr>';
 foreach ($accountSettings as $name => $labelKey) {

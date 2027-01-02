@@ -28,11 +28,11 @@ class BankSyncBulkPosting
         $this->service = new BankSyncPostingService($db, (int) $entity);
     }
 
-    /** When a reconciled transaction is posted: by a separate step, on the user's approval, or also on an automatic one. */
+    /** When a reconciled transaction is posted: on any approval (default), only on the user's own, or by a separate step. */
     public static function mode()
     {
         $mode = getDolGlobalString('BANKSYNC_POSTING_MODE');
-        return in_array($mode, array(self::MODE_APPROVAL, self::MODE_AUTO), true) ? $mode : self::MODE_MANUAL;
+        return in_array($mode, array(self::MODE_MANUAL, self::MODE_APPROVAL), true) ? $mode : self::MODE_AUTO;
     }
 
     /**
