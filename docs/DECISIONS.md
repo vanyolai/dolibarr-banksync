@@ -155,9 +155,10 @@ Notes:
 ## Posting policy
 
 - The setup decides when a fully reconciled transaction is posted (`BANKSYNC_POSTING_MODE`):
-  - `manual` (default): posting is a separate preview -> confirmation step.
   - `approval`: a match that the user confirms, and that completes the transaction, is posted at once. The user's click is the confirmation.
-  - `auto`: the candidate search also posts what it has just confirmed itself. Opening a page never posts anything, and transactions that were reconciled earlier or reopened are left to the user.
+  - `auto` (default since 0.6.31): the candidate search also posts what it has just confirmed itself. Assigning the money means the payment is made, so a second step would only leave paid invoices open. Opening a page never posts anything, and transactions that were reconciled earlier or reopened are left to the user.
+  - `manual`: posting is a separate step.
+- The review page of a reconciled transaction says that the payment is not recorded yet, and records it with one button in every mode. The preview stays available, and is needed for what the button refuses, such as a possible duplicate.
 - Whatever cannot be posted stays reconciled, and the reason is shown.
 - Several transactions can be posted from the list with Dolibarr's own mass action. The summary before the confirmation lists what will be posted and what is left out; only the former is sent on. Every transaction is posted in its own database transaction.
 - An unlinked line of the same amount on the bank account, at most 7 days apart, may be the same payment entered by hand. Mass and immediate posting leave such a transaction alone; the preview shows the line and lets the user decide.
