@@ -3,6 +3,7 @@
 
 require_once __DIR__.'/banksyncaccountnumber.class.php';
 require_once __DIR__.'/banksyncnamematcher.class.php';
+require_once __DIR__.'/banksyncvataccountmanager.class.php';
 
 /**
  * Maps destination bank account numbers to Dolibarr social/fiscal contribution types.
@@ -135,13 +136,15 @@ class BankSyncTaxAccountManager
      * Short markers such as "TB" must match complete tokens. A substring search would
      * incorrectly classify names such as "BestByte" because they happen to contain "TB".
      * VAT/ÁFA accounts are included in discovery as well, even though their mapping and
-     * posting workflow is handled separately from ChargeSociales.
+     * posting workflow is handled separately from ChargeSociales. An account with either
+     * kind of mapping is left out.
      *
      * @return array<int,object>
      */
     public function getUnmappedObservedAccounts($limit = 30)
     {
         $rows = array();
+        $vatManager = new BankSyncVatAccountManager($this->db, $this->entity);
         $scanLimit = max(100, max(1, (int) $limit) * 8);
         $sql = 'SELECT counterparty_account, MAX(counterparty_name) AS counterparty_name,';
         $sql .= ' MAX(reference) AS bank_reference, MAX(booking_date) AS last_date, COUNT(*) AS tx_count';
@@ -154,6 +157,7 @@ class BankSyncTaxAccountManager
         if (!$resql) return $rows;
         while ($obj = $this->db->fetch_object($resql)) {
             if (!empty($this->getMappingsByAccount((string) $obj->counterparty_account))) continue;
+            if ($vatManager->findByAccount((string) $obj->counterparty_account) !== null) continue;
             if (!$this->looksTaxRelated((string) $obj->counterparty_name, (string) $obj->bank_reference)) continue;
             $obj->suggested_kind = $this->looksVatRelated((string) $obj->counterparty_name, (string) $obj->bank_reference) ? 'vat' : 'social_contribution';
             $rows[] = $obj;
