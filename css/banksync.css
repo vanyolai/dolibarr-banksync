@@ -1,0 +1,22 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Only what Dolibarr's theme has no class for. Colors come from the theme where it defines them. */
+.banksync-accounts { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; margin: 6px 0 16px; }
+.banksync-account, .banksync-account:hover { display: block; padding: 10px 14px; border: 1px solid var(--inputbordercolor, #ccc); border-radius: 6px; color: var(--colortext, #222); text-decoration: none; }
+.banksync-account:hover, .banksync-account.selected { border-color: var(--colorbackhmenu1, #263c5c); }
+.banksync-account.selected { background: var(--colorbacklinepairhover, #eef2f9); }
+.banksync-account span { display: block; }
+.banksync-account .banksync-balance { font-size: 1.3em; font-weight: bold; white-space: nowrap; margin: 2px 0; }
+.banksync-filters { padding: 12px 14px; margin-bottom: 12px; border-radius: 6px; background: var(--colorbacktitle1, #f0f1f4); }
+.banksync-filters > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.banksync-filters > div + div { margin-top: 10px; }
+.banksync-filters input.banksync-search { flex: 1 1 260px; min-width: 0; box-sizing: border-box; }
+.banksync-filters .banksync-end { margin-left: auto; }
+.banksync-direction { display: inline-flex; }
+.banksync-direction a { padding: 6px 12px; border: 1px solid var(--inputbordercolor, #ccc); margin-left: -1px; background: var(--colorbackbody, #fff); }
+.banksync-direction a.selected { background: var(--colorbackhmenu1, #263c5c); color: var(--colortextbackhmenu, #fff); }
+.banksync-partner { min-width: 170px; display: flex; align-items: center; gap: 10px; }
+.banksync-partner > div { min-width: 0; overflow-wrap: anywhere; }
+.banksync-arrow { flex: none; width: 26px; height: 26px; line-height: 26px; border-radius: 4px; text-align: center; color: #fff; background: #4f5b93; }
+.banksync-arrow.banksync-in { background: #12805c; }
+.banksync-do, .banksync-do:hover { display: inline-block; padding: 6px 12px; border: 1px solid var(--colorbackhmenu1, #263c5c); border-radius: 4px; background: var(--colorbackhmenu1, #263c5c); color: var(--colortextbackhmenu, #fff); font: inherit; cursor: pointer; text-decoration: none; }
+.banksync-do.banksync-choose, .banksync-do.banksync-choose:hover { background: none; color: var(--colortext, #222); border-color: var(--inputbordercolor, #ccc); }

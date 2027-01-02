@@ -87,7 +87,7 @@ function banksyncOverviewRow($label, $count, $url = '', $badgeClass = '')
 print '<div class="fichecenter">';
 print '<div class="fichehalfleft">';
 print '<div class="div-table-responsive-no-min"><table class="noborder centpercent">';
-print '<tr class="liste_titre"><th>'.$langs->trans('BankSyncTransactions').'</th><th class="right"><a href="'.dol_escape_htmltag($transactionsUrl).'">'.((int) $stats['transactions']).'</a></th></tr>';
+print '<tr class="liste_titre"><th>'.$langs->trans('BankSyncTransactions').'</th><th class="right"><a href="'.dol_escape_htmltag($transactionsUrl.'&filter_tab=all').'">'.((int) $stats['transactions']).'</a></th></tr>';
 $statusBadges = array('new' => 'badge-status1', 'partially_matched' => 'badge-status1', 'matched' => 'badge-status4', 'posted' => 'badge-status6', 'ignored' => 'badge-status0', 'error' => 'badge-status8');
 foreach ($statusCounts as $status => $count) {
     if ($status === 'error' && $count === 0) {
