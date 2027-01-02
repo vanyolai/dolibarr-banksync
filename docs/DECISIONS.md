@@ -195,7 +195,10 @@ Notes:
 - Batch candidate scanning must preserve the current transaction-list page and active filters.
 - Batch candidate scanning works on the open transactions that the filters show, at most 1000 at a time, the newest first, and tells how many it left out.
 - Leaving the review page, by its button or by the menu, leads back to the same page, filters and row; when the row no longer fits the filters, to the place where it was.
-- The transaction list uses Dolibarr's own list layout (`print_barre_liste`, filters in the column headers, sortable titles), not a custom one.
-- Transaction-list filtering should cover at least booking-date range, bank-event type, transaction code, counterparty, bank reference, Dolibarr bank account, direction (all expenses / all income), kind of reconciliation (as shown in the list) and reconciliation status.
+- The transaction list is the one place for every bank movement: what BankSync imported and the lines that were recorded in Dolibarr by hand. A line that came from an imported transaction is listed once, as that transaction. Lines recorded by hand need the right to read the bank, and lead to Dolibarr's own page. Nothing is stored about them.
+- The list is built from Dolibarr's components (`print_barre_liste`, `selectDate`, `selectarray`, tabs, sortable titles). It deviates from the usual layout on request of the user: account cards on top, filters above the table instead of in its header, and the tabs To do, Settled, Ignored and All with their counts. The stylesheet takes its colors from the theme.
+- The balance on an account card is Dolibarr's own, so it leaves out what is not recorded yet. BankSync stores no bank balance.
+- Filters: one search field (partner, reference, account number, document, amount), booking dates with shortcuts for the previous month, quarter and year, direction, account, bank event type, kind of reconciliation and status. The list opens with the open work.
+- A single strong suggestion (80% or more, covering the whole amount) can be assigned from the list with one click, or for a selection. Assigning also records the payment, unless posting is set to manual. The candidates are searched again at that moment: when the suggestion is no longer the one that was shown, nothing is assigned and the review page opens.
 - Posting preview is available for reconciled (`matched`) transactions and remains a separate step from reconciliation state.
 - After posting, the preview remains an audit view and links to the created native Dolibarr object; the posting action is no longer offered.

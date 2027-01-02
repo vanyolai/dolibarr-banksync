@@ -15,6 +15,7 @@ require_once __DIR__.'/class/banksyncschema.class.php';
 require_once __DIR__.'/class/banksyncmatchmanager.class.php';
 require_once __DIR__.'/class/banksynccandidatematcher.class.php';
 require_once __DIR__.'/class/banksyncbulkposting.class.php';
+require_once __DIR__.'/class/banksyncassigner.class.php';
 require_once __DIR__.'/class/banksynctaxcreator.class.php';
 require_once __DIR__.'/class/banksyncmanualsearch.class.php';
 require_once __DIR__.'/class/banksynctransactionignorer.class.php';
@@ -36,20 +37,6 @@ function banksyncReconcileUrl($transactionId, $returnState = '')
     $params = array('mainmenu' => 'bank', 'leftmenu' => 'banksync_transactions', 'id' => (int) $transactionId);
     if (trim((string) $returnState) !== '') $params['return_state'] = (string) $returnState;
     return dol_buildpath('/banksync/reconcile.php', 1).'?'.http_build_query($params);
-}
-
-/** Several payments may share a target, but together they cannot take more than its open balance. */
-function banksyncCheckAllocation(BankSyncManualSearch $search, BankSyncMatchManager $matches, $targetType, $targetId, $amount, $transactionId, $full)
-{
-    $target = $search->fetchTarget($targetType, $targetId, $transactionId);
-    if (!$target) return;
-    $amount = (float) price2num($amount);
-    if ($amount * (float) $target['remaining_amount'] < 0) throw new RuntimeException('BankSyncAllocationWrongSign');
-    if (abs($search->reservedAmount((int) $targetId)) <= 0.00001) return;
-    $currency = '';
-    if (!empty($target['exchange'])) $amount = (float) $matches->settlementFor($transactionId, $targetType, $targetId, $amount, $full);
-    elseif (!empty($target['invoice_currency'])) $currency = (string) $target['invoice_currency'];
-    if (!BankSyncMatchManager::allocationFits($amount, (float) $target['remaining_amount'], $currency)) throw new RuntimeException('BankSyncAllocationTakenElsewhere');
 }
 
 /** The answer of the box that says an invoice in a foreign currency is settled in full; null when it was not shown. */
@@ -81,13 +68,8 @@ $action = GETPOST('action', 'aZ09');
 /** Posts a transaction that is reconciled in full. */
 function banksyncPostReconciled($db, $entity, $transactionId, $user, $langs)
 {
-    if (!$user->hasRight('banksync', 'post')) return false;
     if (GETPOST('token', 'alpha') !== currentToken()) return false;
-    $row = (new BankSyncCandidateMatcher($db, $entity))->fetchTransaction($transactionId);
-    if (!$row || ((string) $row->status !== 'matched' && ((string) $row->bank_event_type !== 'bank_fee' || in_array((string) $row->status, array('posted', 'ignored'), true)))) return false;
-    // The two sides of a returned payment were approved together.
-    $ids = array_filter(array($transactionId, (new BankSyncMatchManager($db, $entity))->returnedCounterpart($transactionId)));
-    $result = (new BankSyncBulkPosting($db, $entity))->post($ids, $user);
+    $result = (new BankSyncAssigner($db, $entity))->post(array($transactionId), $user);
     banksyncPostingResultMessages($langs, $result);
     return !empty($result['posted']);
 }
@@ -105,6 +87,7 @@ if ($returnState !== '') $_SESSION['banksync_return_state'] = $returnState;
 $matchManager = new BankSyncMatchManager($db, $entity);
 $matcher = new BankSyncCandidateMatcher($db, $entity);
 $manualSearch = new BankSyncManualSearch($db, $entity);
+$assigner = new BankSyncAssigner($db, $entity);
 $transaction = $matcher->fetchTransaction($transactionId);
 if (!$transaction) accessforbidden('BankSync transaction not found.');
 
@@ -138,7 +121,7 @@ try {
             if ((int) $match->rowid !== GETPOSTINT('match_id')) continue;
             if ($matchManager->isCoveredByOthers($transactionId, (string) $match->target_type, (int) $match->target_id)) throw new RuntimeException('BankSyncAlreadyFullyMatched');
             $requested = GETPOST('allocated_amount', 'alphanohtml');
-            banksyncCheckAllocation($manualSearch, $matchManager, (string) $match->target_type, (int) $match->target_id, $requested !== '' ? $requested : $match->allocated_amount, $transactionId, banksyncFullSettlement());
+            $assigner->checkAllocation($manualSearch, (string) $match->target_type, (int) $match->target_id, $requested !== '' ? $requested : $match->allocated_amount, $transactionId, banksyncFullSettlement());
         }
         $matchManager->setStatus(GETPOSTINT('match_id'), 'confirmed', $user->id, $transactionId, GETPOST('allocated_amount', 'alphanohtml'), banksyncFullSettlement());
         if (!banksyncPostApproved($db, $entity, $transactionId, $user, $langs)) setEventMessages($langs->trans('BankSyncMatchConfirmed'), null, 'mesgs');
@@ -163,7 +146,7 @@ try {
         $targetId = GETPOSTINT('target_id');
         $allocatedAmount = GETPOST('allocated_amount', 'alphanohtml');
         if ($matchManager->isCoveredByOthers($transactionId, $targetType, $targetId)) throw new RuntimeException('BankSyncAlreadyFullyMatched');
-        banksyncCheckAllocation($manualSearch, $matchManager, $targetType, $targetId, $allocatedAmount, $transactionId, banksyncFullSettlement());
+        $assigner->checkAllocation($manualSearch, $targetType, $targetId, $allocatedAmount, $transactionId, banksyncFullSettlement());
         $matchManager->upsert($transactionId, $targetType, $targetId, $allocatedAmount, 0, 'manual', 'confirmed', $user->id, banksyncFullSettlement());
         if (!banksyncPostApproved($db, $entity, $transactionId, $user, $langs)) setEventMessages($langs->trans('BankSyncManualMatchConfirmed'), null, 'mesgs');
         header('Location: '.banksyncReconcileUrl($transactionId, $returnState)); exit;

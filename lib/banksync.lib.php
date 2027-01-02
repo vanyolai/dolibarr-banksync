@@ -56,7 +56,7 @@ function banksyncAllowedStatuses()
 /** Everything that makes up the state of the transaction list, apart from the page number. */
 function banksyncFilterKeys()
 {
-    return array('filter_date_from', 'filter_date_to', 'filter_event_type', 'filter_code', 'filter_counterparty', 'filter_reference', 'filter_account', 'filter_direction', 'filter_target', 'filter_status', 'sortfield', 'sortorder', 'limit');
+    return array('filter_tab', 'filter_q', 'filter_date_from', 'filter_date_to', 'filter_bank', 'filter_direction', 'filter_event_type', 'filter_target', 'filter_status', 'sortfield', 'sortorder', 'limit');
 }
 
 function banksyncNormalizeReturnFilters($filters)
@@ -72,11 +72,13 @@ function banksyncNormalizeReturnFilters($filters)
         if ($key === 'filter_status' && !in_array($value, banksyncAllowedStatuses(), true)) continue;
         if ($key === 'filter_direction' && !in_array($value, array('debit', 'credit'), true)) continue;
         if ($key === 'filter_target' && !array_key_exists($value, banksyncTargetFilters())) continue;
-        if ($key === 'filter_account' && !preg_match('/^[1-9]\d*$/', $value)) continue;
+        if ($key === 'filter_bank' && $value !== 'unmapped' && !preg_match('/^[1-9]\d*$/', $value)) continue;
+        // The open work is what the list shows by itself.
+        if ($key === 'filter_tab' && !in_array($value, array('done', 'ignored', 'all'), true)) continue;
         if ($key === 'sortfield' && !in_array($value, banksyncSortFields(), true)) continue;
         if ($key === 'sortorder' && !in_array($value, array('ASC', 'DESC'), true)) continue;
         if ($key === 'limit' && (int) $value <= 0) continue;
-        $clean[$key] = substr($value, 0, 120);
+        $clean[$key] = dol_substr($value, 0, 120);
     }
     return $clean;
 }
@@ -116,7 +118,7 @@ function banksyncTargetFilters()
 
 function banksyncSortFields()
 {
-    return array('t.booking_date', 't.bank_event_type', 't.transaction_code', 't.counterparty_name', 't.reference', 'ba.label', 't.amount', 't.status');
+    return array('t.booking_date', 't.counterparty_name', 't.amount', 't.status');
 }
 
 /** List URL that leads back to the row a review page was opened from. */

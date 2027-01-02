@@ -16,8 +16,10 @@ require_once __DIR__.'/class/banksyncschema.class.php';
 require_once __DIR__.'/class/banksynccandidatematcher.class.php';
 require_once __DIR__.'/class/banksyncbulkposting.class.php';
 require_once __DIR__.'/class/banksynctaxcreator.class.php';
+require_once __DIR__.'/class/banksyncassigner.class.php';
+require_once __DIR__.'/class/banksynctransactioncard.class.php';
 
-$langs->load('banksync@banksync');
+$langs->loadLangs(array('banks', 'bills', 'banksync@banksync'));
 if (!isModEnabled('banksync')) accessforbidden('BankSync module is not enabled.');
 if (!$user->hasRight('banksync', 'read')) accessforbidden();
 
@@ -35,70 +37,43 @@ function banksyncDateFilterInput($name)
     return $year > 0 ? sprintf('%04d-%02d-%02d', $year, GETPOSTINT($name.'month'), GETPOSTINT($name.'day')) : '';
 }
 
-function banksyncListConfidencePresentation($langs, $confidence)
+/** Tells whether a sent form changes what the list shows. */
+function banksyncFilterHash(array $filters)
 {
-    $confidence = (int) $confidence;
-    if ($confidence >= 100) return array('class' => 'badge-status4', 'label' => $langs->trans('BankSyncConfidenceCertain'));
-    if ($confidence >= 80) return array('class' => 'badge-status1', 'label' => $langs->trans('BankSyncConfidenceStrong'));
-    if ($confidence >= 60) return array('class' => 'badge-status1', 'label' => $langs->trans('BankSyncConfidencePossible'));
-    return array('class' => 'badge-status0', 'label' => $langs->trans('BankSyncConfidenceWeak'));
+    return md5((string) json_encode(array_diff_key($filters, array('sortfield' => 1, 'sortorder' => 1, 'limit' => 1))));
 }
 
-function banksyncTransactionStatusPresentation($langs, $status)
+/** Previous month, quarter and year, as label key => first and last day. */
+function banksyncDatePresets()
 {
-    switch ((string) $status) {
-        case 'matched': return array('class' => 'badge-status4', 'label' => $langs->trans('BankSyncTransactionStatus_matched'));
-        case 'partially_matched': return array('class' => 'badge-status1', 'label' => $langs->trans('BankSyncTransactionStatus_partially_matched'));
-        case 'posted': return array('class' => 'badge-status6', 'label' => $langs->trans('BankSyncTransactionStatus_posted'));
-        case 'ignored': return array('class' => 'badge-status0', 'label' => $langs->trans('BankSyncTransactionStatus_ignored'));
-        case 'error': return array('class' => 'badge-status8', 'label' => $langs->trans('BankSyncTransactionStatus_error'));
-        default: return array('class' => 'badge-status0', 'label' => $langs->trans('BankSyncTransactionStatus_new'));
-    }
+    $now = dol_getdate(dol_now(), true);
+    $year = (int) $now['year'];
+    $month = (int) $now['mon'];
+    $day = function ($y, $m, $d) { return dol_print_date(dol_mktime(12, 0, 0, $m, $d, $y, 'gmt'), '%Y-%m-%d', 'gmt'); };
+    $range = function ($y, $m, $months) use ($day) {
+        $last = dol_time_plus_duree(dol_mktime(12, 0, 0, $m, 1, $y, 'gmt'), $months, 'm') - 86400;
+        return array($day($y, $m, 1), dol_print_date($last, '%Y-%m-%d', 'gmt'));
+    };
+    $previous = dol_get_prev_month($month, $year);
+    $quarter = intdiv($month - 1, 3);
+    return array(
+        'BankSyncPreviousMonth' => $range((int) $previous['year'], (int) $previous['month'], 1),
+        'BankSyncPreviousQuarter' => $quarter > 0 ? $range($year, $quarter * 3 - 2, 3) : $range($year - 1, 10, 3),
+        'BankSyncPreviousYear' => $range($year - 1, 1, 12),
+    );
 }
 
-/**
- * What the filters select: the join of the match shown in the list, as bm, and the condition on t and bm.
- *
- * @return string[]
- */
-function banksyncTransactionListFilter($db, $entity, array $filters)
+/** What speaks for a suggestion; the matcher keeps its reasons in the method. */
+function banksyncMatchReasons($langs, $match)
 {
-    $where = array('t.entity = '.$entity);
-    if (!empty($filters['filter_date_from'])) $where[] = "t.booking_date >= '".$db->escape($filters['filter_date_from'])."'";
-    if (!empty($filters['filter_date_to'])) $where[] = "t.booking_date <= '".$db->escape($filters['filter_date_to'])."'";
-    if (!empty($filters['filter_event_type'])) $where[] = "t.bank_event_type = '".$db->escape($filters['filter_event_type'])."'";
-    if (!empty($filters['filter_code'])) $where[] = "t.transaction_code LIKE '%".$db->escape($filters['filter_code'])."%'";
-    if (!empty($filters['filter_counterparty'])) $where[] = "t.counterparty_name LIKE '%".$db->escape($filters['filter_counterparty'])."%'";
-    if (!empty($filters['filter_reference'])) $where[] = "t.reference LIKE '%".$db->escape($filters['filter_reference'])."%'";
-    if (!empty($filters['filter_account'])) $where[] = 't.fk_banksync_account = '.((int) $filters['filter_account']);
-    if (!empty($filters['filter_direction'])) $where[] = $filters['filter_direction'] === 'debit' ? 't.amount < 0' : 't.amount > 0';
-    if (!empty($filters['filter_status'])) $where[] = "t.status = '".$db->escape($filters['filter_status'])."'";
-    // The match shown in the list; the reconciliation filter has to look at the same one.
-    $matchJoin = ' LEFT JOIN '.$db->prefix().'banksync_match AS bm ON bm.rowid = (';
-    $matchJoin .= ' SELECT bm2.rowid FROM '.$db->prefix().'banksync_match AS bm2';
-    $matchJoin .= ' WHERE bm2.entity = t.entity AND bm2.fk_transaction = t.rowid';
-    $matchJoin .= " AND bm2.status IN ('confirmed', 'posted', 'suggested')";
-    $matchJoin .= " ORDER BY CASE bm2.status WHEN 'confirmed' THEN 0 WHEN 'posted' THEN 1 ELSE 2 END, bm2.confidence DESC, bm2.rowid ASC LIMIT 1)";
-    if (!empty($filters['filter_target'])) {
-        $targets = banksyncTargetFilters()[$filters['filter_target']];
-        $quoted = "'".implode("','", array_map(array($db, 'escape'), $targets))."'";
-        $shown = array("(COALESCE(t.bank_event_type, '') <> 'bank_fee' AND bm.target_type IN (".$quoted."))");
-        if (in_array('bank_fee', $targets, true)) $shown[] = "t.bank_event_type = 'bank_fee'";
-        if (in_array('vat', $targets, true)) {
-            // Transfers to a configured tax account carry the tax label even before a match is found.
-            $accounts = array();
-            $accountRes = $db->query("SELECT DISTINCT t.counterparty_account FROM ".$db->prefix()."banksync_transaction AS t WHERE t.entity = ".$entity." AND t.amount < 0 AND t.bank_event_type IN ('transfer', 'other') AND t.counterparty_account <> ''");
-            if (!$accountRes) dol_print_error($db);
-            $accountMatcher = new BankSyncCandidateMatcher($db, $entity);
-            while ($accountRes && ($row = $db->fetch_object($accountRes))) {
-                $probe = (object) array('amount' => -1, 'bank_event_type' => 'transfer', 'counterparty_account' => $row->counterparty_account);
-                if ($accountMatcher->mappedTarget($probe)) $accounts[] = "'".$db->escape($row->counterparty_account)."'";
-            }
-            if (!empty($accounts)) $shown[] = "(bm.rowid IS NULL AND t.amount < 0 AND t.bank_event_type IN ('transfer', 'other') AND t.counterparty_account IN (".implode(',', $accounts)."))";
-        }
-        $where[] = "t.status <> 'ignored' AND (".implode(' OR ', $shown).')';
+    if (strpos((string) $match->match_method, 'auto:') !== 0) return (string) $match->match_method === 'manual' ? $langs->trans('BankSyncReason_manual') : '';
+    $labels = array();
+    foreach (array_slice(explode('+', substr((string) $match->match_method, 5)), 0, 2) as $code) {
+        $key = 'BankSyncReason_'.$code;
+        // The column cuts a long list of codes, which can leave half a code at the end.
+        if ($langs->trans($key) !== $key) $labels[] = $langs->trans($key);
     }
-    return array($matchJoin, implode(' AND ', $where));
+    return implode(', ', $labels);
 }
 
 $page = max(0, GETPOSTISSET('pageplusone') ? GETPOSTINT('pageplusone') - 1 : GETPOSTINT('page'));
@@ -109,12 +84,11 @@ $action = GETPOST('action', 'aZ09');
 $filters = banksyncNormalizeReturnFilters(array(
     'filter_date_from' => banksyncDateFilterInput('filter_date_from'),
     'filter_date_to' => banksyncDateFilterInput('filter_date_to'),
-    'filter_event_type' => GETPOST('filter_event_type', 'alpha'),
-    'filter_code' => GETPOST('filter_code', 'alphanohtml'),
-    'filter_counterparty' => GETPOST('filter_counterparty', 'alphanohtml'),
-    'filter_reference' => GETPOST('filter_reference', 'alphanohtml'),
-    'filter_account' => GETPOST('filter_account', 'aZ09'),
+    'filter_tab' => GETPOST('filter_tab', 'aZ09'),
+    'filter_q' => GETPOST('filter_q', 'alphanohtml'),
+    'filter_bank' => GETPOST('filter_bank', 'aZ09'),
     'filter_direction' => GETPOST('filter_direction', 'aZ09'),
+    'filter_event_type' => GETPOST('filter_event_type', 'alpha'),
     'filter_target' => GETPOST('filter_target', 'aZ09'),
     'filter_status' => GETPOST('filter_status', 'alpha'),
     'sortfield' => GETPOST('sortfield', 'aZ09comma'),
@@ -124,15 +98,18 @@ $filters = banksyncNormalizeReturnFilters(array(
 $clearFilters = GETPOST('button_removefilter_x', 'alpha') || GETPOST('button_removefilter.x', 'alpha') || GETPOST('button_removefilter', 'alpha');
 if ($clearFilters) $filters = array_intersect_key($filters, array('sortfield' => 1, 'sortorder' => 1, 'limit' => 1));
 if ($clearFilters || GETPOST('button_search_x', 'alpha') || GETPOST('button_search.x', 'alpha') || GETPOST('button_search', 'alpha')) $page = 0;
+// The Enter key sends the form without naming a button.
+if (GETPOSTISSET('filters_shown') && GETPOST('filters_shown', 'aZ09') !== banksyncFilterHash($filters)) $page = 0;
 $sortfield = isset($filters['sortfield']) ? $filters['sortfield'] : 't.booking_date';
 $sortorder = isset($filters['sortorder']) ? $filters['sortorder'] : 'DESC';
+$list = new BankSyncTransactionList($db, $entity, $filters, $user->hasRight('banque', 'lire'));
 
 if ($action === 'scan_candidates') {
     if (!$user->hasRight('banksync', 'import') || GETPOST('token', 'alpha') !== currentToken()) accessforbidden();
     try {
         $matcher = new BankSyncCandidateMatcher($db, $entity);
         if (function_exists('set_time_limit')) set_time_limit(600);
-        list($scanJoin, $scanWhere) = banksyncTransactionListFilter($db, $entity, $filters);
+        list($scanJoin, $scanWhere) = $list->stagedFilter();
         $scanned = $matcher->refreshOpenTransactions($user->id, BankSyncCandidateMatcher::SCAN_LIMIT, $scanJoin, $scanWhere);
         setEventMessages($langs->trans('BankSyncTransactionsScanned', $scanned), null, 'mesgs');
         if ($matcher->unscanned() > 0) setEventMessages($langs->trans('BankSyncTransactionsNotScanned', $matcher->unscanned()), null, 'warnings');
@@ -141,6 +118,40 @@ if ($action === 'scan_candidates') {
         }
     } catch (Exception $e) {
         setEventMessages($langs->trans('BankSyncCandidateSearchFailed', $e->getMessage()), null, 'errors');
+    }
+    header('Location: '.banksyncListUrl($page, $filters));
+    exit;
+}
+
+// Assigning the money means the payment is made: the match is approved and, unless the setup keeps posting apart, posted.
+$assignIds = GETPOSTINT('assign') > 0 ? array(GETPOSTINT('assign')) : array();
+if (GETPOST('confirmmassaction', 'alpha') && GETPOST('massaction', 'aZ09') === 'assign' && !$clearFilters) $assignIds = array_map('intval', GETPOST('toselect', 'array:int'));
+$recordId = GETPOSTINT('record');
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($assignIds || $recordId > 0)) {
+    if (GETPOST('token', 'alpha') !== currentToken()) accessforbidden();
+    if (!$user->hasRight('banksync', $recordId > 0 ? 'post' : 'import')) accessforbidden();
+    if (function_exists('set_time_limit')) set_time_limit(600);
+    $assigner = new BankSyncAssigner($db, $entity);
+    $assigned = array();
+    $unclear = array();
+    foreach ($assignIds as $id) {
+        try {
+            if ($assigner->assign($id, GETPOST('suggestion_'.(int) $id, 'alphanohtml'), $user)) $assigned[] = (int) $id;
+            else $unclear[] = (int) $id;
+        } catch (Exception $e) {
+            $unclear[] = (int) $id;
+            setEventMessages($langs->trans('BankSyncMatchActionFailed', $langs->transnoentitiesnoconv($e->getMessage())), null, 'errors');
+        }
+    }
+    $post = $recordId > 0 ? array($recordId) : (BankSyncBulkPosting::mode() !== BankSyncBulkPosting::MODE_MANUAL ? $assigned : array());
+    $result = $assigner->post($post, $user);
+    banksyncPostingResultMessages($langs, $result);
+    if ($assigned && empty($result['posted'])) setEventMessages($langs->trans('BankSyncAssigned', count($assigned)), null, 'mesgs');
+    if ($unclear) setEventMessages($langs->trans('BankSyncAssignUnclear', count($unclear)), null, 'warnings');
+    if ($unclear && count($assignIds) === 1) {
+        // One transaction that needs a decision opens right away.
+        header('Location: '.banksyncTransactionUrl('reconcile', $unclear[0]).'&return_state='.rawurlencode(banksyncEncodeReturnState($page, $unclear[0], $filters)));
+        exit;
     }
     header('Location: '.banksyncListUrl($page, $filters));
     exit;
@@ -181,43 +192,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $bulkPlan === null) {
     exit;
 }
 
-list($matchJoin, $whereSql) = banksyncTransactionListFilter($db, $entity, $filters);
-
-$totalRows = 0;
-$countSql = 'SELECT COUNT(*) AS nb FROM '.$db->prefix().'banksync_transaction AS t'.(!empty($filters['filter_target']) ? $matchJoin : '').' WHERE '.$whereSql;
-$countRes = $db->query($countSql);
-if ($countRes) {
-    $countObj = $db->fetch_object($countRes);
-    $totalRows = (int) $countObj->nb;
-    $db->free($countRes);
-}
+$counts = $list->counts();
+$totalRows = $list->total();
 $totalPages = max(1, (int) ceil($totalRows / $limit));
 if ($page >= $totalPages) $page = $totalPages - 1;
-$offset = $page * $limit;
-
-$sql = 'SELECT t.rowid, t.booking_date, t.value_date, t.direction, t.amount, t.currency, t.transaction_type, t.transaction_code,';
-$sql .= ' t.counterparty_name, t.counterparty_account, t.reference, t.external_transaction_id, t.status, t.fk_import,';
-$sql .= ' t.bank_event_type, t.dolibarr_payment_code, t.classification_confidence, t.classification_method, t.fk_bank, t.ignore_note,';
-$sql .= ' a.source_account_number, a.mapping_status, a.fk_bank_account,';
-$sql .= ' ba.label AS bank_account_label, ba.ref AS bank_account_ref,';
-$sql .= ' bm.rowid AS match_id, bm.target_type AS match_target_type, bm.confidence AS match_confidence, bm.status AS match_status, bm.match_method AS match_method';
-$sql .= ' FROM '.$db->prefix().'banksync_transaction AS t';
-$sql .= ' LEFT JOIN '.$db->prefix().'banksync_account AS a ON a.rowid = t.fk_banksync_account';
-$sql .= ' LEFT JOIN '.$db->prefix().'bank_account AS ba ON ba.rowid = a.fk_bank_account';
-$sql .= $matchJoin;
-$sql .= ' WHERE '.$whereSql;
-$sql .= $db->order($sortfield.',t.rowid', $sortorder.','.$sortorder);
-$sql .= $db->plimit($limit, $offset);
-$resql = $db->query($sql);
+$rows = $list->rows($sortfield, $sortorder, $limit, $page * $limit);
 
 $form = new Form($db);
 $param = '&mainmenu=bank&leftmenu=banksync_transactions';
 $filterParams = array_diff_key($filters, array('sortfield' => 1, 'sortorder' => 1));
 if (!empty($filterParams)) $param .= '&'.http_build_query($filterParams);
 
-// Dolibarr's own list layout: title bar with page navigation, then filters inside the column headers.
+// Dolibarr's own list, with the accounts, the filters and the tabs above the table instead of in its header.
 $title = $langs->trans('BankSyncTransactions');
-llxHeader('', $title, '', '', 0, 0, '', '', '', 'bodyforlist');
+llxHeader('', $title, '', '', 0, 0, '', array('/banksync/css/banksync.css'), '', 'bodyforlist');
 
 print '<form method="POST" id="searchFormList" action="'.dol_escape_htmltag($_SERVER['PHP_SELF']).'">';
 print '<input type="hidden" name="token" value="'.newToken().'">';
@@ -226,11 +214,15 @@ print '<input type="hidden" name="action" value="list">';
 print '<input type="hidden" name="mainmenu" value="bank"><input type="hidden" name="leftmenu" value="banksync_transactions">';
 print '<input type="hidden" name="sortfield" value="'.dol_escape_htmltag($sortfield).'"><input type="hidden" name="sortorder" value="'.dol_escape_htmltag($sortorder).'">';
 print '<input type="hidden" name="page" value="'.$page.'">';
+print '<input type="hidden" name="filters_shown" value="'.banksyncFilterHash($filters).'">';
+foreach (array('filter_tab', 'filter_bank', 'filter_direction') as $name) print '<input type="hidden" name="'.$name.'" value="'.dol_escape_htmltag(isset($filters[$name]) ? $filters[$name] : '').'">';
 
 $scanUrl = banksyncListUrl($page, $filters).'&action=scan_candidates&token='.newToken();
 $scanButton = dolGetButtonTitle($langs->trans('BankSyncScanCandidates'), '', 'fa fa-sync-alt', $scanUrl, '', $user->hasRight('banksync', 'import') ? 1 : 0);
-$num = $resql ? min($db->num_rows($resql) + ($page < $totalPages - 1 ? 1 : 0), $limit + 1) : 0;
+$num = min(count($rows) + ($page < $totalPages - 1 ? 1 : 0), $limit + 1);
 $massActions = array();
+$canAssign = $bulkPlan === null && $user->hasRight('banksync', 'import');
+if ($canAssign) $massActions['assign'] = img_picto('', 'check', 'class="pictofixedwidth"').$langs->trans('BankSyncAssign');
 if ($bulkPlan === null && $user->hasRight('banksync', 'post')) $massActions['prepost'] = img_picto('', 'payment', 'class="pictofixedwidth"').$langs->trans('BankSyncPostNow');
 if ($bulkPlan === null && BankSyncTaxCreator::canCreate($user)) $massActions['createtax'] = img_picto('', 'tax', 'class="pictofixedwidth"').$langs->trans('BankSyncTaxCreate');
 $canSelect = !empty($massActions);
@@ -268,138 +260,183 @@ if ($bulkPlan !== null) {
     else print '<div class="warning">'.$langs->trans('BankSyncBulkNothingReady').'</div>';
 }
 
-$filterValue = function ($key) use ($filters) { return dol_escape_htmltag(isset($filters[$key]) ? $filters[$key] : ''); };
+$tab = BankSyncTransactionList::tabOf($filters);
+// A link that changes some of the filters and keeps the others.
+$filterUrl = function (array $change) use ($filters) {
+    return dol_escape_htmltag(banksyncListUrl(0, array_merge($filters, $change)));
+};
+
+// Accounts
+$overview = $list->accounts();
+$selectedBank = isset($filters['filter_bank']) ? $filters['filter_bank'] : '';
+$accountCard = function ($value, $name, $balance, $note, $noteClass) use ($filterUrl, $selectedBank) {
+    print '<a class="banksync-account'.($selectedBank === (string) $value ? ' selected' : '').'" href="'.$filterUrl(array('filter_bank' => (string) $value)).'">';
+    print '<span class="opacitymedium">'.$name.'</span><span class="banksync-balance">'.$balance.'</span><span class="small '.$noteClass.'">'.$note.'</span></a>';
+};
+print '<div class="banksync-accounts">';
+$accountCard('', $langs->trans('BankSyncAllAccounts'), $langs->trans('BankSyncTodoCount', $overview['todo']), $langs->trans('BankSyncAllAccountsTogether'), 'opacitymedium');
+foreach ($overview['accounts'] as $id => $entry) {
+    $account = $entry['account'];
+    $balance = $user->hasRight('banque', 'lire') ? '<span class="inline-block" title="'.dol_escape_htmltag($langs->trans('BankSyncBalanceHelp')).'">'.BankSyncTransactionCard::money($account->solde(1), (string) $account->currency_code).'</span>' : '&nbsp;';
+    $accountCard($id, dol_escape_htmltag(trim((string) $account->label) !== '' ? $account->label : $account->ref), $balance, $entry['todo'] > 0 ? $langs->trans('BankSyncWaiting', $entry['todo']) : $langs->trans('BankSyncNothingWaiting'), $entry['todo'] > 0 ? 'warning' : 'opacitymedium');
+}
+if ($overview['unmapped'] > 0) $accountCard(BankSyncTransactionList::UNMAPPED, $langs->trans('BankSyncUnmapped'), '&nbsp;', $langs->trans('BankSyncWaiting', $overview['unmapped']), 'warning');
+print '</div>';
+
+// Filters
 $eventTypes = array();
 foreach (banksyncAllowedEventTypes() as $type) $eventTypes[$type] = $langs->trans('BankSyncEventType_'.$type);
-$statuses = array();
-foreach (banksyncAllowedStatuses() as $status) $statuses[$status] = banksyncTransactionStatusPresentation($langs, $status)['label'];
 $targetKinds = array();
 foreach (array_keys(banksyncTargetFilters()) as $kind) $targetKinds[$kind] = $langs->trans($kind === 'taxes' ? 'BankSyncTargetTaxes' : 'BankSyncTarget_'.$kind);
-$accountLabels = array();
-$accountSql = 'SELECT a.rowid, a.provider, a.source_account_number, a.currency, ba.label, ba.ref FROM '.$db->prefix().'banksync_account AS a';
-$accountSql .= ' LEFT JOIN '.$db->prefix().'bank_account AS ba ON ba.rowid = a.fk_bank_account WHERE a.entity = '.$entity.' ORDER BY a.provider, a.currency, a.rowid';
-$accountRes = $db->query($accountSql);
-if (!$accountRes) dol_print_error($db);
-while ($accountRes && ($row = $db->fetch_object($accountRes))) {
-    $label = trim((string) $row->label) !== '' ? $row->label : $row->ref;
-    $accountLabels[(int) $row->rowid] = trim((string) $label) !== '' ? $label : banksyncProviderLabel((string) $row->provider).' '.$row->source_account_number.' '.$row->currency;
+$statuses = array();
+foreach (banksyncAllowedStatuses() as $status) $statuses[$status] = $langs->trans('BankSyncTransactionStatus_'.$status);
+$filterSelect = function ($name, array $options, $labelKey) use ($form, $filters, $langs) {
+    return $form->selectarray($name, $options, isset($filters[$name]) ? $filters[$name] : '', $langs->trans($labelKey), 0, 0, '', 0, 0, 0, '', 'maxwidth200');
+};
+print '<div class="banksync-filters"><div>';
+print '<input class="flat banksync-search" type="search" name="filter_q" value="'.dol_escape_htmltag(isset($filters['filter_q']) ? $filters['filter_q'] : '').'" placeholder="'.dol_escape_htmltag($langs->trans('BankSyncSearchPlaceholder')).'" aria-label="'.dol_escape_htmltag($langs->trans('Search')).'">';
+print '<span class="banksync-direction">';
+foreach (array('' => 'All', 'credit' => 'BankSyncIncoming', 'debit' => 'BankSyncOutgoing') as $value => $labelKey) {
+    $isShown = (isset($filters['filter_direction']) ? $filters['filter_direction'] : '') === (string) $value;
+    print '<a'.($isShown ? ' class="selected"' : '').' href="'.$filterUrl(array('filter_direction' => (string) $value)).'">'.$langs->trans($labelKey).'</a>';
 }
-$directions = array('debit' => $langs->trans('BankSyncAllExpenses'), 'credit' => $langs->trans('BankSyncAllIncome'));
+print '</span></div><div>';
+foreach (array('filter_date_from' => 'BankSyncDateFrom', 'filter_date_to' => 'BankSyncDateTo') as $name => $labelKey) {
+    print '<span class="nowrapfordate">'.$form->selectDate(!empty($filters[$name]) ? $db->jdate($filters[$name]) : -1, $name, 0, 0, 1, '', 1, 0, 0, '', '', '', '', 1, '', $langs->trans($labelKey)).'</span>';
+}
+foreach (banksyncDatePresets() as $labelKey => $range) print '<a href="'.$filterUrl(array('filter_date_from' => $range[0], 'filter_date_to' => $range[1])).'">'.$langs->trans($labelKey).'</a>';
+print '</div><div>';
+print $filterSelect('filter_event_type', $eventTypes, 'BankSyncBankEventType');
+print $filterSelect('filter_target', $targetKinds, 'BankSyncReconciliation');
+print $filterSelect('filter_status', $statuses, 'Status');
+print '<span class="banksync-end">'.$form->showFilterButtons().'</span></div></div>';
 
-print '<div class="div-table-responsive" style="contain:inline-size"><table class="tagtable nobottomiftotal liste">';
-print '<tr class="liste_titre_filter">';
-if ($conf->main_checkbox_left_column) print '<td class="liste_titre center maxwidthsearch">'.$form->showFilterButtons('left').'</td>';
-print '<td class="liste_titre">';
-foreach (array('filter_date_from' => 'From', 'filter_date_to' => 'to') as $name => $labelKey) {
-    print '<div class="nowrapfordate">'.$form->selectDate(!empty($filters[$name]) ? $db->jdate($filters[$name]) : -1, $name, 0, 0, 1, '', 1, 0, 0, '', '', '', '', 1, '', $langs->trans($labelKey)).'</div>';
+// Tabs
+$head = array();
+foreach (array(BankSyncTransactionList::TAB_TODO => 'BankSyncTabTodo', BankSyncTransactionList::TAB_DONE => 'BankSyncTabDone', BankSyncTransactionList::TAB_IGNORED => 'BankSyncTabIgnored', BankSyncTransactionList::TAB_ALL => 'All') as $key => $labelKey) {
+    $head[] = array(html_entity_decode($filterUrl(array('filter_tab' => $key, 'filter_status' => ''))), $langs->trans($labelKey).'<span class="badge marginleftonlyshort">'.$counts[$key].'</span>', $key);
 }
-print '</td>';
-print '<td class="liste_titre">'.$form->selectarray('filter_event_type', $eventTypes, isset($filters['filter_event_type']) ? $filters['filter_event_type'] : '', 1, 0, 0, '', 0, 0, 0, '', 'maxwidth100').'</td>';
-print '<td class="liste_titre"><input class="flat maxwidth50" type="text" name="filter_code" value="'.$filterValue('filter_code').'"></td>';
-print '<td class="liste_titre"><input class="flat maxwidth150" type="text" name="filter_counterparty" value="'.$filterValue('filter_counterparty').'"></td>';
-print '<td class="liste_titre"><input class="flat maxwidth100" type="text" name="filter_reference" value="'.$filterValue('filter_reference').'"></td>';
-print '<td class="liste_titre">'.$form->selectarray('filter_account', $accountLabels, isset($filters['filter_account']) ? $filters['filter_account'] : '', 1, 0, 0, '', 0, 0, 0, '', 'maxwidth125').'</td>';
-print '<td class="liste_titre right">'.$form->selectarray('filter_direction', $directions, isset($filters['filter_direction']) ? $filters['filter_direction'] : '', 1, 0, 0, '', 0, 0, 0, '', 'maxwidth125').'</td>';
-print '<td class="liste_titre">'.$form->selectarray('filter_target', $targetKinds, isset($filters['filter_target']) ? $filters['filter_target'] : '', 1, 0, 0, '', 0, 0, 0, '', 'maxwidth100').'</td>';
-print '<td class="liste_titre">'.$form->selectarray('filter_status', $statuses, isset($filters['filter_status']) ? $filters['filter_status'] : '', 1, 0, 0, '', 0, 0, 0, '', 'maxwidth100').'</td>';
-if (!$conf->main_checkbox_left_column) print '<td class="liste_titre center maxwidthsearch">'.$form->showFilterButtons().'</td>';
-print '</tr>';
+print dol_get_fiche_head($head, $tab, '', -1, '');
 
 $columns = array(
-    array('BankSyncBookingDate', 't.booking_date', ''),
-    array('BankSyncBankEventType', 't.bank_event_type', ''),
-    array('BankSyncTransactionCode', 't.transaction_code', ''),
+    array('Date', 't.booking_date', ''),
     array('BankSyncCounterparty', 't.counterparty_name', ''),
-    array('BankSyncReference', 't.reference', ''),
-    array('BankSyncDolibarrBankAccount', 'ba.label', ''),
+    array('BankSyncDocument', '', ''),
     array('Amount', 't.amount', 'right '),
-    array('BankSyncReconciliation', '', ''),
-    array('Status', 't.status', ''),
+    array('BankSyncTabTodo', 't.status', 'right '),
 );
+print '<div class="div-table-responsive" style="contain:inline-size"><table class="tagtable nobottomiftotal liste">';
 print '<tr class="liste_titre">';
 $checkAll = $canSelect ? $form->showCheckAddButtons('checkforselect', 1) : '';
-if ($conf->main_checkbox_left_column) print getTitleFieldOfList($checkAll, 0, $_SERVER['PHP_SELF'], '', '', '', '', $sortfield, $sortorder, 'center maxwidthsearch ');
+$checkTitle = getTitleFieldOfList($checkAll, 0, $_SERVER['PHP_SELF'], '', '', '', '', $sortfield, $sortorder, 'center maxwidthsearch ');
+if ($conf->main_checkbox_left_column) print $checkTitle;
 foreach ($columns as $column) print_liste_field_titre($column[0], $_SERVER['PHP_SELF'], $column[1], '', $param, '', $sortfield, $sortorder, $column[2]);
-if (!$conf->main_checkbox_left_column) print getTitleFieldOfList($checkAll, 0, $_SERVER['PHP_SELF'], '', '', '', '', $sortfield, $sortorder, 'center maxwidthsearch ');
+if (!$conf->main_checkbox_left_column) print $checkTitle;
 print '</tr>';
 
 $listMatcher = new BankSyncCandidateMatcher($db, $entity);
-$rows = array();
-if ($resql) {
-    while ($obj = $db->fetch_object($resql)) $rows[(int) $obj->rowid] = $obj;
-    $db->free($resql);
-}
+$targets = new BankSyncManualSearch($db, $entity);
 $num = count($rows);
 $returnRow = GETPOSTINT('return_row');
-$standInPosition = ($returnRow > 0 && $num > 0 && !isset($rows[$returnRow])) ? min(max(0, GETPOSTINT('return_pos')), $num - 1) : -1;
+$isReturnRowShown = false;
+foreach ($rows as $row) if (!$row->native && (int) $row->rowid === $returnRow) $isReturnRowShown = true;
+$standInPosition = ($returnRow > 0 && $num > 0 && !$isReturnRowShown) ? min(max(0, GETPOSTINT('return_pos')), $num - 1) : -1;
 // Keeps the row that is returned to clear of the fixed top menu, with some context above it.
 $scrollStyle = ' style="scroll-margin-top:35vh"';
-if ($num > 0) {
-    $position = -1;
-    foreach ($rows as $obj) {
-        $position++;
-        if ($position === $standInPosition) print '<tr id="banksync-tx-'.$returnRow.'"'.$scrollStyle.'></tr>';
-        // Selectable is what the posting preview would open for as well.
-        $selectable = isset($massActions['prepost']) && ((string) $obj->status === 'matched' || ((string) $obj->bank_event_type === 'bank_fee' && !in_array((string) $obj->status, array('posted', 'ignored'), true)));
-        if (isset($massActions['createtax']) && BankSyncTaxCreator::whyNot($obj) === '' && $listMatcher->looksLikeTax($obj)) $selectable = true;
-        $checkbox = '<td class="nowrap center">'.($selectable ? '<input id="cb'.(int) $obj->rowid.'" class="flat checkforselect" type="checkbox" name="toselect[]" value="'.(int) $obj->rowid.'">' : '').'</td>';
-        print '<tr id="banksync-tx-'.(int) $obj->rowid.'" class="oddeven"'.$scrollStyle.'>'.($conf->main_checkbox_left_column ? $checkbox : '').'<td class="nowrap">'.dol_escape_htmltag(banksyncDateLabel((string) $obj->booking_date)).'</td><td>';
-        $eventType = !empty($obj->bank_event_type) ? $obj->bank_event_type : 'other';
-        print dol_escape_htmltag($langs->trans('BankSyncEventType_'.$eventType));
-        if (!empty($obj->dolibarr_payment_code)) print '<br><span class="opacitymedium small">'.dol_escape_htmltag($obj->dolibarr_payment_code).'</span>';
-        print '</td><td title="'.dol_escape_htmltag($obj->transaction_type).'">'.dol_escape_htmltag($obj->transaction_code).'</td>';
-        print '<td>'.dol_escape_htmltag($obj->counterparty_name);
-        if (!empty($obj->counterparty_account)) print '<br><span class="opacitymedium small">'.dol_escape_htmltag($obj->counterparty_account).'</span>';
-        print '</td><td>'.dol_escape_htmltag($obj->reference).'</td><td>';
-        if (!empty($obj->fk_bank_account)) {
-            $bankLabel = trim((string) $obj->bank_account_label);
-            if ($bankLabel === '') $bankLabel = trim((string) $obj->bank_account_ref);
-            print dol_escape_htmltag($bankLabel);
-        } else {
-            print '<a href="'.dol_buildpath('/banksync/accounts.php', 1).'?mainmenu=bank&leftmenu=banksync_accounts" class="error">'.$langs->trans('BankSyncUnmapped').'</a>';
+foreach ($rows as $position => $row) {
+    $id = (int) $row->rowid;
+    if ($position === $standInPosition) print '<tr id="banksync-tx-'.$returnRow.'"'.$scrollStyle.'></tr>';
+    $isNative = (bool) $row->native;
+    $suggestion = $canAssign ? BankSyncTransactionList::assignable($row) : null;
+    $selectable = false;
+    $documents = '';
+    $note = '';
+    $todo = '';
+    if ($isNative) {
+        $label = (string) $row->label;
+        // Dolibarr stores the label of its own entries as a translation key in brackets.
+        if (preg_match('/^\((.+)\)$/', $label, $reg)) $label = $langs->transnoentitiesnoconv($reg[1]);
+        $partner = $row->partners ? implode(', ', $row->partners) : $label;
+        $url = DOL_URL_ROOT.'/compta/bank/line.php?rowid='.$id.'&save_lastsearch_values=1';
+        $details = $row->partners ? $label : '';
+        $links = array();
+        foreach ($row->documents as $document) {
+            $links[] = in_array($document[0], array('customer_invoice', 'supplier_invoice'), true) ? BankSyncTransactionCard::targetLink($db, $document[0], $document[1], '#'.$document[1], '') : BankSyncTransactionCard::nativeLink($db, $document[0], $document[1], '');
         }
-        if (!empty($obj->source_account_number)) print '<br><span class="opacitymedium small">'.dol_escape_htmltag($obj->source_account_number).'</span>';
-        print '</td><td class="right nowrap">'.price($obj->amount).' '.dol_escape_htmltag($obj->currency).'</td><td>';
-
-        $returnState = banksyncEncodeReturnState($page, (int) $obj->rowid, $filters, $position);
-        $reconcileUrl = dol_buildpath('/banksync/reconcile.php', 1).'?mainmenu=bank&leftmenu=banksync_transactions&id='.(int) $obj->rowid.'&return_state='.rawurlencode($returnState);
-        if ((string) $obj->status === 'ignored') {
-            print '<a class="small" href="'.dol_escape_htmltag($reconcileUrl).'">'.$langs->trans('BankSyncReview').'</a>';
-        } elseif ($eventType === 'bank_fee') {
-            print '<span class="badge badge-status4">'.$langs->trans('BankSyncTarget_bank_fee').'</span><br><a class="small" href="'.dol_escape_htmltag($reconcileUrl).'">'.$langs->trans('BankSyncReview').'</a>';
-        } elseif (!empty($obj->match_id)) {
-            $targetKey = 'BankSyncTarget_'.(string) $obj->match_target_type;
-            $targetLabel = $langs->trans($targetKey);
-            if ($targetLabel === $targetKey) $targetLabel = (string) $obj->match_target_type;
-            $confidence = (int) $obj->match_confidence;
-            $cp = banksyncListConfidencePresentation($langs, $confidence);
-            $manual = ((string) $obj->match_method === 'manual');
-            if ((string) $obj->match_status === 'confirmed') {
-                print '<span class="badge badge-status4" style="white-space:normal">'.dol_escape_htmltag($targetLabel).' — '.($manual ? $langs->trans('BankSyncManual') : $confidence.'%').'</span>';
-                print '<br><span class="small opacitymedium">'.$langs->trans('BankSyncMatchConfirmedStatus').'</span>';
-            } elseif ((string) $obj->match_status === 'posted') {
-                print '<span class="badge badge-status6" style="white-space:normal">'.dol_escape_htmltag($targetLabel).' — '.($manual ? $langs->trans('BankSyncManual') : $confidence.'%').'</span>';
-                print '<br><span class="small opacitymedium">'.$langs->trans('BankSyncMatchPostedStatus').'</span>';
-            } else {
-                print '<span class="badge '.dol_escape_htmltag($cp['class']).'" style="white-space:normal">'.dol_escape_htmltag($targetLabel).' — '.$confidence.'%</span>';
-                print '<br><span class="small opacitymedium">'.dol_escape_htmltag($cp['label']).'</span>';
+        $documents = implode('<br>', $links);
+        $note = $langs->trans('BankSyncRecordedInDolibarr');
+        $todo = '<span class="badge badge-status4">'.$langs->trans('BankSyncTabDone').'</span>';
+    } else {
+        $eventType = !empty($row->bank_event_type) ? (string) $row->bank_event_type : 'other';
+        $eventLabel = $langs->transnoentitiesnoconv('BankSyncEventType_'.$eventType);
+        $status = (string) $row->status;
+        $partner = trim((string) $row->counterparty_name) !== '' ? (string) $row->counterparty_name : $eventLabel;
+        $details = implode(' · ', array_filter(array(trim($eventLabel.' '.$row->transaction_code), trim((string) $row->reference)), 'strlen'));
+        $returnState = banksyncEncodeReturnState($page, $id, $filters, $position);
+        $url = banksyncTransactionUrl('reconcile', $id).'&return_state='.rawurlencode($returnState);
+        $isSuggested = $row->matches && (string) $row->matches[0]->status === 'suggested';
+        // Everything that is decided, but only the best of the suggestions.
+        $shownMatches = $suggestion ? array($suggestion) : ($isSuggested ? array_slice($row->matches, 0, 1) : $row->matches);
+        $links = array();
+        foreach ($status === 'ignored' ? array() : $shownMatches as $match) {
+            $type = (string) $match->target_type;
+            $ref = '#'.(int) $match->target_id;
+            $targetUrl = '';
+            if (!in_array($type, array(BankSyncMatchManager::TARGET_CUSTOMER_INVOICE, BankSyncMatchManager::TARGET_SUPPLIER_INVOICE), true)) {
+                $target = $targets->fetchTarget($type, (int) $match->target_id, $id);
+                $ref = $langs->transnoentitiesnoconv('BankSyncTarget_'.$type).($target ? ': '.$target['label'] : '');
+                $targetUrl = $target ? (string) $target['url'] : '';
             }
-            print '<br><a class="small" href="'.dol_escape_htmltag($reconcileUrl).'">'.$langs->trans('BankSyncReview').'</a>';
-        } else {
-            $mapped = $listMatcher->mappedTarget($obj);
-            if ($mapped) print '<span class="badge badge-status0" style="white-space:normal">'.dol_escape_htmltag($langs->trans('BankSyncTarget_'.$mapped['target_type'])).'</span><br>';
-            print '<a href="'.dol_escape_htmltag($reconcileUrl).'">'.$langs->trans('BankSyncFindCandidates').'</a>';
+            $links[] = BankSyncTransactionCard::targetLink($db, $type, (int) $match->target_id, $ref, $targetUrl);
         }
-        print '</td><td>';
-        $sp = banksyncTransactionStatusPresentation($langs, (string) $obj->status);
-        print '<span class="badge '.dol_escape_htmltag($sp['class']).'">'.dol_escape_htmltag($sp['label']).'</span>';
-        if ((string) $obj->status === 'ignored' && trim((string) $obj->ignore_note) !== '') print '<br><span class="small opacitymedium">'.dol_escape_htmltag((string) $obj->ignore_note).'</span>';
-        print '</td>'.($conf->main_checkbox_left_column ? '' : $checkbox).'</tr>';
+        $documents = implode('<br>', $links);
+        if ($status === 'ignored') {
+            $note = dol_escape_htmltag((string) $row->ignore_note);
+        } elseif ($eventType === 'bank_fee') {
+            $documents = $langs->trans('BankSyncTarget_bank_fee');
+        } elseif ($isSuggested) {
+            $note = $shownMatches[0]->confidence.'% '.banksyncMatchReasons($langs, $shownMatches[0]);
+            $more = count($row->matches) - 1;
+            if ($more > 0) $note .= '<br>'.$langs->trans('BankSyncMoreSuggestions', $more);
+        } elseif (!$row->matches) {
+            $mapped = $status === 'new' ? $listMatcher->mappedTarget($row) : null;
+            $documents = '<span class="opacitymedium">'.$langs->trans($mapped ? 'BankSyncTarget_'.$mapped['target_type'] : 'BankSyncNoSuggestion').'</span>';
+        } elseif ($status === 'partially_matched') {
+            $assigned = 0.0;
+            foreach ($row->matches as $match) $assigned += (float) $match->allocated_amount;
+            $note = $langs->trans('BankSyncStillOpen', BankSyncTransactionCard::money(max(0, abs((float) $row->amount) - $assigned), (string) $row->currency));
+        } elseif ($status === 'matched') {
+            $note = $langs->trans('BankSyncNotRecordedYet');
+        }
+        if ($status === 'posted') $todo = '<span class="badge badge-status4">'.$langs->trans('BankSyncTabDone').'</span>';
+        elseif ($status === 'ignored') $todo = '<span class="badge badge-status0">'.$langs->trans('BankSyncTabIgnored').'</span>';
+        elseif ($suggestion) $todo = '<button type="submit" class="banksync-do" name="assign" value="'.$id.'">'.$langs->trans('BankSyncAssign').'</button><input type="hidden" name="suggestion_'.$id.'" value="'.dol_escape_htmltag($suggestion->target_type.':'.(int) $suggestion->target_id).'">';
+        elseif ($status === 'matched' && $bulkPlan === null && $user->hasRight('banksync', 'post')) $todo = '<button type="submit" class="banksync-do" name="record" value="'.$id.'">'.$langs->trans($eventType === 'bank_fee' ? 'BankSyncPostFee' : 'BankSyncRecordPayment').'</button>';
+        else $todo = '<a class="banksync-do banksync-choose" href="'.dol_escape_htmltag($url).'">'.$langs->trans($status === 'matched' ? 'BankSyncReview' : 'BankSyncChoose').'</a>';
+        // Selectable is what one of the mass actions can work with.
+        $selectable = $suggestion || (isset($massActions['prepost']) && ($status === 'matched' || ($eventType === 'bank_fee' && !in_array($status, array('posted', 'ignored'), true))));
+        if (isset($massActions['createtax']) && BankSyncTaxCreator::whyNot($row) === '' && $listMatcher->looksLikeTax($row)) $selectable = true;
     }
+
+    $checkbox = '<td class="nowrap center">'.($selectable ? '<input id="cb'.$id.'" class="flat checkforselect" type="checkbox" name="toselect[]" value="'.$id.'">' : '').'</td>';
+    print '<tr'.($isNative ? '' : ' id="banksync-tx-'.$id.'"').' class="oddeven"'.$scrollStyle.'>'.($conf->main_checkbox_left_column ? $checkbox : '');
+    $bankLabel = trim((string) $row->bank_account_label) !== '' ? (string) $row->bank_account_label : (string) $row->bank_account_ref;
+    print '<td class="nowraponall">'.dol_escape_htmltag(banksyncDateLabel((string) $row->booking_date)).'<br>';
+    if (!empty($row->fk_bank_account)) print '<span class="opacitymedium small">'.dol_escape_htmltag($bankLabel).'</span>';
+    else print '<a href="'.dol_buildpath('/banksync/accounts.php', 1).'?mainmenu=bank&leftmenu=banksync_accounts" class="error small">'.$langs->trans('BankSyncUnmapped').'</a>';
+    $isIncoming = (float) $row->amount > 0;
+    print '</td><td><div class="banksync-partner"><span class="banksync-arrow fas '.($isIncoming ? 'fa-arrow-right banksync-in' : 'fa-arrow-left').'" title="'.dol_escape_htmltag($langs->trans($isIncoming ? 'BankSyncIncoming' : 'BankSyncOutgoing')).'"></span>';
+    print '<div><a href="'.dol_escape_htmltag($url).'"'.(!$isNative && !empty($row->counterparty_account) ? ' title="'.dol_escape_htmltag((string) $row->counterparty_account).'"' : '').'>'.dol_escape_htmltag($partner).'</a>';
+    if (trim($details) !== '') print '<br><span class="opacitymedium small">'.dol_escape_htmltag($details).'</span>';
+    print '</div></div></td><td>'.$documents.($note !== '' ? ($documents !== '' ? '<br>' : '').'<span class="opacitymedium small">'.$note.'</span>' : '').'</td>';
+    print '<td class="right nowraponall"><span class="amount">'.BankSyncTransactionCard::money($row->amount, (string) $row->currency).'</span></td><td class="right nowraponall">'.$todo.'</td>';
+    print ($conf->main_checkbox_left_column ? '' : $checkbox).'</tr>';
 }
 
-if ($num === 0) print '<tr><td colspan="10"><span class="opacitymedium">'.$langs->trans('BankSyncNoTransactions').'</span></td></tr>';
-print '</table></div></form>';
+if ($num === 0) print '<tr><td colspan="6"><span class="opacitymedium">'.$langs->trans($counts[BankSyncTransactionList::TAB_ALL] > 0 || $tab !== BankSyncTransactionList::TAB_TODO ? 'BankSyncNothingHere' : 'BankSyncNoTransactions').'</span></td></tr>';
+print '</table></div>';
+print dol_get_fiche_end();
+print '</form>';
 
 llxFooter();
 $db->close();
