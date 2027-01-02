@@ -78,18 +78,24 @@ $entity = (int) $conf->entity;
 $transactionId = GETPOSTINT('id');
 $action = GETPOST('action', 'aZ09');
 
-/** Posts the transaction that the user has just approved in full, if the setup says so. */
-function banksyncPostApproved($db, $entity, $transactionId, $user, $langs)
+/** Posts a transaction that is reconciled in full. */
+function banksyncPostReconciled($db, $entity, $transactionId, $user, $langs)
 {
-    if (BankSyncBulkPosting::mode() === BankSyncBulkPosting::MODE_MANUAL || !$user->hasRight('banksync', 'post')) return false;
+    if (!$user->hasRight('banksync', 'post')) return false;
     if (GETPOST('token', 'alpha') !== currentToken()) return false;
     $row = (new BankSyncCandidateMatcher($db, $entity))->fetchTransaction($transactionId);
-    if (!$row || (string) $row->status !== 'matched') return false;
+    if (!$row || ((string) $row->status !== 'matched' && ((string) $row->bank_event_type !== 'bank_fee' || in_array((string) $row->status, array('posted', 'ignored'), true)))) return false;
     // The two sides of a returned payment were approved together.
     $ids = array_filter(array($transactionId, (new BankSyncMatchManager($db, $entity))->returnedCounterpart($transactionId)));
     $result = (new BankSyncBulkPosting($db, $entity))->post($ids, $user);
     banksyncPostingResultMessages($langs, $result);
     return !empty($result['posted']);
+}
+
+/** Posts the transaction that the user has just approved in full, unless the setup keeps it a separate step. */
+function banksyncPostApproved($db, $entity, $transactionId, $user, $langs)
+{
+    return BankSyncBulkPosting::mode() !== BankSyncBulkPosting::MODE_MANUAL && banksyncPostReconciled($db, $entity, $transactionId, $user, $langs);
 }
 $returnState = GETPOST('return_state', 'alphanohtml');
 if ($transactionId <= 0) accessforbidden('Missing transaction id.');
@@ -112,6 +118,7 @@ if ($manualType === '') {
     $manualType = $isCredit ? BankSyncMatchManager::TARGET_CUSTOMER_INVOICE : BankSyncMatchManager::TARGET_SUPPLIER_INVOICE;
 }
 
+if ($action === 'post_now' && !$user->hasRight('banksync', 'post')) accessforbidden();
 if (in_array($action, array('confirm', 'reject', 'refresh', 'manual_confirm', 'ignore', 'restore'), true) && !$user->hasRight('banksync', 'import')) accessforbidden();
 
 try {
@@ -142,9 +149,13 @@ try {
         setEventMessages($langs->trans('BankSyncMatchRejected'), null, 'mesgs');
         header('Location: '.banksyncReconcileUrl($transactionId, $returnState)); exit;
     }
+    if ($action === 'post_now') {
+        banksyncPostReconciled($db, $entity, $transactionId, $user, $langs);
+        header('Location: '.banksyncReconcileUrl($transactionId, $returnState)); exit;
+    }
     if ($action === 'refresh') {
         $matcher->refreshSuggestions($transactionId, $user->id);
-        setEventMessages($langs->trans('BankSyncCandidatesRefreshed'), null, 'mesgs');
+        if (BankSyncBulkPosting::mode() !== BankSyncBulkPosting::MODE_AUTO || !banksyncPostReconciled($db, $entity, $transactionId, $user, $langs)) setEventMessages($langs->trans('BankSyncCandidatesRefreshed'), null, 'mesgs');
         header('Location: '.banksyncReconcileUrl($transactionId, $returnState)); exit;
     }
     if ($action === 'manual_confirm') {
@@ -248,6 +259,8 @@ if ($isIgnored) {
 }
 print '</div></div><div class="clearboth"></div>';
 if ($isIgnored) print BankSyncTransactionCard::info($langs->trans('BankSyncIgnoredInfo'));
+$isPaymentMissing = $card->hasPosting() && (string) $transaction->status !== 'posted';
+if ($isPaymentMissing && !$isFee) print BankSyncTransactionCard::info($langs->trans('BankSyncPaymentNotRecorded'));
 print dol_get_fiche_end();
 
 print '<div class="tabsAction">';
@@ -256,6 +269,7 @@ if ($isIgnored) {
 } else {
     if ($canEdit && !$isFee && (string) $transaction->status !== 'posted') print dolGetButtonAction('', $langs->trans('BankSyncRefreshCandidates'), 'default', $pageUrl.'&action=refresh&token='.newToken());
     if (BankSyncTaxCreator::canCreate($user) && !$isFee && $matcher->looksLikeTax($transaction) && BankSyncTaxCreator::whyNot($transaction) === '') print dolGetButtonAction('', $langs->trans('BankSyncTaxCreate'), 'default', dol_buildpath('/banksync/taxcreate.php', 1).'?mainmenu=bank&leftmenu=banksync_transactions&id='.$transactionId.($returnState !== '' ? '&return_state='.urlencode($returnState) : ''));
+    if ($isPaymentMissing && $user->hasRight('banksync', 'post')) print dolGetButtonAction('', $langs->trans('BankSyncRecordPayment'), 'default', $pageUrl.'&action=post_now&token='.newToken());
     if ($card->hasPosting()) print dolGetButtonAction('', $langs->trans('BankSyncOpenPostingPreview'), 'default', dol_buildpath('/banksync/posting.php', 1).'?mainmenu=bank&leftmenu=banksync_transactions&id='.$transactionId.($returnState !== '' ? '&return_state='.urlencode($returnState) : ''));
     if ($canIgnore) print dolGetButtonAction('', $langs->trans('BankSyncIgnoreTransaction'), 'default', $pageUrl.'&action=ask_ignore&token='.newToken());
 }
