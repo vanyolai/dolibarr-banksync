@@ -21,6 +21,7 @@ require __DIR__.'/../../../master.inc.php';
 require_once __DIR__.'/../class/banksyncschema.class.php';
 require_once __DIR__.'/../class/banksyncbulkposting.class.php';
 require_once __DIR__.'/../class/banksyncmanualsearch.class.php';
+require_once __DIR__.'/../class/banksynctransactioncard.class.php';
 require_once DOL_DOCUMENT_ROOT.'/multicurrency/class/multicurrency.class.php';
 
 $user->fetch(1);
@@ -281,6 +282,8 @@ foreach (array('0', '2') as $decimals) {
         // 11. Nothing changed for forints.
         $conf->global->BANKSYNC_ROUNDING_LOSS_ACCOUNTANCY_CODE = '8636';
         $doc = $invoice(true, $partner('Forint Kft.'), 'F-1', 361112, 'HUF');
+        $tooltip = BankSyncTransactionCard::targetLink($db, $SUPPLIER, $doc, '', '');
+        $check('an unpaid invoice is unpaid in its tooltip', strpos($tooltip, $langs->trans('BillStatusNotPaid')) !== false && strpos($tooltip, $langs->trans('BillStatusStarted')) === false, $tooltip);
         $id = $transaction(-361113, 'HUF', 'Forint Kft.', 'F-1');
         $candidate = $find($id, $doc);
         $check('1 HUF rounding is still confirmed', $candidate && $candidate['status'] === 'confirmed' && in_array('amount_rounding', $candidate['reason_codes'], true), $candidate);

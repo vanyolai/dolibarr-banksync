@@ -123,10 +123,28 @@ class BankSyncTransactionCard extends CommonObject
         }
         if ($invoice && $invoice->fetch((int) $id) > 0) {
             $supplierRef = $type === BankSyncMatchManager::TARGET_SUPPLIER_INVOICE ? trim((string) $invoice->ref_supplier) : '';
-            return '<span class="nowraponall">'.$invoice->getNomUrl(1).'</span>'.($supplierRef !== '' && $supplierRef !== (string) $invoice->ref ? '<br><span class="opacitymedium">'.dol_escape_htmltag($supplierRef).'</span>' : '');
+            return '<span class="nowraponall">'.($type === BankSyncMatchManager::TARGET_SUPPLIER_INVOICE ? self::supplierInvoiceLink($invoice) : $invoice->getNomUrl(1)).'</span>'.($supplierRef !== '' && $supplierRef !== (string) $invoice->ref ? '<br><span class="opacitymedium">'.dol_escape_htmltag($supplierRef).'</span>' : '');
         }
         $ref = dol_escape_htmltag((string) $ref);
         return trim((string) $url) !== '' ? '<a href="'.dol_buildpath((string) $url, 1).'">'.$ref.'</a>' : $ref;
+    }
+
+    /**
+     * Dolibarr's own link of a supplier invoice, with the right payment status in its tooltip.
+     *
+     * Dolibarr shows an unpaid supplier invoice as partially paid there when it does not know the paid
+     * amount: getSommePaiement() leaves it empty without a payment, and a tooltip loaded by ajax never asks.
+     * So the amount is set here, and the tooltip is built with the page.
+     */
+    private static function supplierInvoiceLink($invoice)
+    {
+        global $conf;
+        $invoice->totalpaid = (float) $invoice->getSommePaiement();
+        $ajax = getDolGlobalInt('MAIN_ENABLE_AJAX_TOOLTIP');
+        $conf->global->MAIN_ENABLE_AJAX_TOOLTIP = 0;
+        $link = $invoice->getNomUrl(1);
+        $conf->global->MAIN_ENABLE_AJAX_TOOLTIP = $ajax;
+        return $link;
     }
 
     /** Dolibarr's own link of a payment that a posting created. */
